@@ -4,7 +4,7 @@
 Servidor local do "Controle de PO's".
 
 Fluxo:
-  - Serve o index.html em http://localhost:8000
+  - Serve o index.html em http://localhost:3080
   - GET  /api/pos     -> le db_po.controle_po e devolve JSON para a tela
   - POST /api/import  -> le o .xlsx exportado do SAP, mapeia as colunas,
                          grava em db_po.controle_po e devolve os dados atualizados
@@ -884,7 +884,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = int(os.environ.get("PORT", "8000"))
+    port = 3040
     try:
         os.makedirs(FILES_DIR, exist_ok=True)
         ensure_table()

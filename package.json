@@ -1,0 +1,20 @@
+{
+  "name": "controle_po",
+  "version": "1.0.0",
+  "description": "Controle de PO's",
+  "homepage": "https://github.com/Murilo-rgb/controle_po#readme",
+  "bugs": {
+    "url": "https://github.com/Murilo-rgb/controle_po/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Murilo-rgb/controle_po.git"
+  },
+  "license": "ISC",
+  "author": "",
+  "type": "commonjs",
+  "main": "ecosystem.config.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  }
+}
