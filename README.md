@@ -1,146 +1,104 @@
-<<<<<<< HEAD
 # Controle de PO's
 
-Painel web que lê as planilhas exportadas do SAP e guarda tudo no PostgreSQL
-(`db_po.controle_po`).
+Painel web que lê as planilhas exportadas do SAP, grava tudo no PostgreSQL
+(`db_po.controle_po`) e permite consultar, editar e **exportar** as POs.
+
+## Arquitetura
+
+- `server.py` — backend em Python (`ThreadingHTTPServer`) que serve o
+  `index.html` e a API em `http://localhost:3040` (porta configurável por `PORT`).
+- `index.html` — painel web (HTML/CSS/JS puro).
+- `routes/controle_po-proxy.js` — proxy Express que publica o backend em
+  `/controle_po` (o `BASE_URL` do frontend) e encaminha para a porta do backend.
+
+> O `index.html` usa `BASE_URL = '/controle_po'`, então o acesso normal é pelo
+> Express/proxy. Rodar apenas `python server.py` serve a página na porta 3040,
+> mas as chamadas `/controle_po/api/*` dependem do proxy.
 
 ## Como usar
 
-1. Inicie o servidor manualmente:
+1. Configure as credenciais (veja a seção **Configuração**).
+2. Inicie o servidor:
 
    ```
    python server.py
    ```
 
-2. Abra no navegador: http://localhost:8000
+3. Acesse o painel pelo Express/proxy em `http://localhost:<porta-do-express>/controle_po`.
 
-Existem dois botões de importação, com funções diferentes:
+### Botões da aba POs
 
-- **"Importar dados do SAP"** -> importação **automática**: pega o `.xlsx` mais
-  recente que estiver na subpasta `Files/` dentro da pasta do projeto e grava
-  tudo no banco.
+- **Importar dados do SAP** — importação automática: pega o `.xlsx` mais recente
+  da subpasta `Files/` (prioriza arquivos cujo nome começa com `Export`) e grava
+  tudo no banco (UPSERT por documento + item + contrato; reimportar não duplica).
+- **Exportar CSV** — baixa um `.csv` (separador `;`, UTF-8 com BOM) com as **43
+  colunas** do export SAP (42 originais + `Data de Referência`), filtrado por um
+  intervalo **De / Até** sobre a `data_documento`. Ignora os filtros da tela e
+  inclui **todas** as POs do período (inclusive as de código de eliminação `L`).
+- Duplo clique em uma linha abre o modal de edição (projeto/contrato e competência).
 
-- **"Exportar CSV"** -> abre o **seletor de arquivos** do Windows para você
-  escolher um arquivo **.csv** ou **.xlsx**; o arquivo escolhido é lido, salvo
-  na subpasta `Files/` dentro da pasta do projeto, as colunas são mapeadas e
-  tudo é gravado no banco.
+## Configuração
 
-> Para usar outra porta: `set PORT=9000` (Windows) antes de rodar.
+As credenciais e a porta vêm de variáveis de ambiente. Crie um arquivo `.env`
+na raiz (não versionado) a partir do exemplo:
 
-## Mapeamento de colunas (arquivo -> banco)
+```
+copy .env.example .env
+```
 
-| Arquivo (cabeçalho)         | Banco (`db_po.controle_po`)   | Obs.                       |
-|-----------------------------|-------------------------------|----------------------------|
-| Documento de compras        | documento_de_compras          |                            |
-| Item                        | item                          |                            |
-| Contrato básico             | contrato_basico               |                            |
-| Data do documento           | data_documento                |                            |
-| Preço líquido               | preco_liquido                 |                            |
-| a ser fornecido (valor)     | a_ser_fornecido_valor         | nome sem fechar parêntese  |
-| Ainda a faturar (valor)     | ainda_a_faturar_valor         |                            |
-| (manual)                    | nome_do_servico               | entra como "-"             |
-| (manual)                    | competencia                   | entra como "-"             |
+Variáveis:
 
-> **Completo:** ao importar, o banco grava **todas as 66 colunas** do arquivo
-> (como `TEXT`), não só as 7 acima. A página web, porém, exibe apenas as 7
-> principais (Documento, Item, Contrato, Data, Preço líquido, A ser fornecido,
-> Ainda a faturar) + Nome do serviço/Competência (fixos como `-`).
+| Variável          | Padrão           | Descrição                 |
+|-------------------|------------------|---------------------------|
+| `DB_PGC_HOST`     | `10.230.43.181`  | host do PostgreSQL        |
+| `DB_PGC_PORT`     | `5432`           | porta do PostgreSQL       |
+| `DB_PGC_USER`     | `jose_faria`     | usuário                   |
+| `DB_PGC_PASSWORD` | *(vazio)*        | senha                     |
+| `DB_PGC_DATABASE` | `db_gerencial`   | banco                     |
+| `PORT`            | `3040`           | porta HTTP do backend     |
 
-As colunas são mapeadas pela ordem do export do SAP. O CSV é lido em UTF-8 ou
-Latin-1/CP1252 — então variações de encoding entre arquivos funcionam igual.
+> O `.env` é lido automaticamente pelo `server.py` (sem dependências extras).
+> Variáveis já definidas no shell/PM2 têm precedência sobre o `.env`.
 
-> **Histórico de vínculo PO ↔ arquivo (base):** o dropdown de arquivos foi
-> **removido do layout** para reduzir a poluição visual. A aplicação agora
-> exibe sempre o conjunto completo de POs — na tabela, nos KPIs, na aba
-> **Projetos** e no **Dashboard** — sem filtro por base importada.
->
-> O histórico continua sendo gravado no banco pela tabela auxiliar
-> `db_po.controle_po_arquivo` (chave `documento_de_compras + item +
-> contrato_basico + arquivo_origem`), disponível para auditoria. Uma PO presente
-> em dois arquivos aparece nos dois. O vínculo é gravado com `ON CONFLICT DO
-> NOTHING`, ou seja, **nada é sobrescrito ou apagado** — inclusive as edições
-> manuais de `nome_do_servico` e `competencia`, que continuam na tabela
-> `controle_po`.
->
-> A coluna `arquivo_origem` da tabela `controle_po` continua sendo atualizada
-> a cada importação (guarda o **último** import).
->
-> **Estrutura da tabela de vínculo** (todas as colunas do tipo `TEXT`):
->
-> ```sql
-> CREATE TABLE db_po.controle_po_arquivo (
->     documento_de_compras TEXT,
->     item                 TEXT,
->     contrato_basico      TEXT,
->     arquivo_origem       TEXT,
->     importado_em         TEXT DEFAULT to_char(now(), 'YYYY-MM-DD HH24:MI:SS'),
->     CONSTRAINT pk_controle_po_arquivo
->         UNIQUE (documento_de_compras, item, contrato_basico, arquivo_origem)
-> );
-> ```
->
-> O `importado_em` é `TEXT` no formato `YYYY-MM-DD HH24:MI:SS`, que ordena
-> corretamente como texto (mais recente primeiro) e é gravado automaticamente
-> em toda importação.
->
-> A tabela é criada automaticamente ao iniciar o servidor e é retroalimentada
-> com os registros que já existiam em `controle_po` (via `arquivo_origem`).
-> Se você criar a tabela manualmente, use o `CREATE TABLE` acima — a aplicação
-> detecta o formato e converte automaticamente caso a coluna já exista como
-> `TIMESTAMP`.
+## Modelo de dados
 
-> **Filtro por mês de 2026:** na aba **POs**, o dropdown de meses (Janeiro/2026 a
-> Dezembro/2026) filtra as POs pela coluna `data_documento` (data do documento).
-> Funciona com o formato ISO `AAAA-MM-DD` (como está gravado no banco) e também
-> com `DD/MM/AAAA`. Pode ser combinado com a busca, o filtro de competência e o
-> checkbox de saldo. Não existe a opção "Todos os meses": o filtro é sempre
-> ativo e inicia em **Janeiro/2026**.
+Modelo **single-table**: os dados vivem somente em `db_po.controle_po` (banco
+`db_gerencial`), com as colunas em `TEXT` e restrição única
+`(documento_de_compras, item, contrato_basico)`. A coluna `data_referencia`
+guarda a data da base (a data do export do SAP).
 
-> **Edição manual:** na aba **POs**, dê um **duplo clique** em qualquer linha
-> para abrir um modal e editar o **projeto** (contrato básico) e a **competência**
-> (formato `MM/AAAA`) daquela PO. O valor é gravado no banco
-> (`POST /api/update`) e sobrevive a F5/reinício do servidor.
->
-> No modal, o campo **"Contrato do projeto"** lista apenas o **contrato básico**
-> (ex.: `5700023196`) — identificador único do projeto. O nome do projeto fica
-> visível na caixa *"Sugestão do projeto"* e no tooltip (hover) da opção. Ao
-> salvar, a coluna `nome_do_servico` grava o par **`Nome do projeto (Contrato)`**
-> (ex.: `Centro Tático (5700023196)`), que identifica o projeto mesmo quando
-> vários projetos compartilham o mesmo nome. Registros gravados no formato
-> antigo (só o nome) continuam funcionando.
+### Mapeamento de colunas (arquivo → banco)
 
-## Endpoints do servidor
+As colunas são mapeadas pelo cabeçalho normalizado do export do SAP
+(acentos/maiúsculas/espaços são normalizados). Exemplos principais:
 
-- `GET  /`           -> página (index.html)
-- `GET  /api/pos`    -> devolve as POs do banco (JSON). Aceita o parâmetro
-  opcional `?origem=NOME_DO_ARQUIVO` para devolver apenas as POs daquela base.
-  Cada PO vem com o campo `arquivos` (lista de bases que contêm a PO).
-- `GET  /api/arquivos` -> devolve a lista de arquivos (bases) importados com a
-  contagem de POs de cada um (JSON `{ok, arquivos:[{arquivo, count}]}`),
-  ordenada do mais recente para o mais antigo
-- `GET  /api/info`    -> destino real da conexão (host, porta, banco, schema,
-  tabela) + total de linhas — usado no rodapé “Destino:” e no botão
-  “Verificar conexão”
-- `POST /api/import` -> recebe o arquivo enviado (JSON `{filename, data_base64}`),
-  salva-o na subpasta `Files/` dentro da pasta do projeto, mapeia e grava no
-  banco (UPSERT por documento+item+contrato; não duplica ao reimportar)
-- `POST /api/clear`  -> esvazia a tabela `controle_po` **e** a de vínculo
-  `controle_po_arquivo` (apaga também as edições manuais e o histórico de
-  arquivos)
-- `POST /api/update` -> atualiza **nome do serviço** e **competência (range)** de
-  uma PO (JSON `{doc, item, contrato, nome_servico, data_inicio, data_fim}`) —
-  acionado pelo **duplo clique** na linha da PO. A coluna `competencia` grava
-  o texto "início a fim" (ex.: `01/10/2026 a 31/10/2026`) ou `-` quando limpo.
+| Arquivo (cabeçalho)    | Banco (`db_po.controle_po`) |
+|------------------------|-----------------------------|
+| Documento de compras   | documento_de_compras        |
+| Item                   | item                        |
+| Contrato básico        | contrato_basico             |
+| Data do documento      | data_documento              |
+| Preço líquido          | preco_liquido               |
+| a ser fornecido (valor)| a_ser_fornecido_valor       |
+| Ainda a faturar (valor)| ainda_a_faturar_valor       |
+| Data de Referência     | data_referencia             |
 
-> Os dados vão para o banco `db_gerencial` (padrão), schema `db_po`, tabela
-> `controle_po` — sobrescreva com a variável de ambiente `DB_PGC_DATABASE` se
-> necessário. O rodapé da página mostra o destino em uso.
+O CSV é lido em UTF-8 ou Latin-1/CP1252.
+
+## Endpoints
+
+- `GET  /` — página (`index.html`)
+- `GET  /api/pos` — POs do banco (JSON)
+- `GET  /api/arquivos` — bases importadas + contagem de POs
+- `GET  /api/info` — destino da conexão (host/porta/banco/schema/tabela) + total
+- `GET  /api/projetos` — lista de projetos
+- `GET  /api/export?data_inicio=AAAA-MM-DD&data_fim=AAAA-MM-DD` — CSV (attachment)
+- `POST /api/import` — recebe `{filename, data_base64}`, salva em `Files/` e importa
+- `POST /api/clear` — esvazia a tabela
+- `POST /api/update` — atualiza projeto/competência de uma PO
+- `POST /api/projetos` — cria/atualiza projeto
+- `DELETE /api/projetos` — remove projeto
 
 ## Requisitos
 
-Já vêm instalados neste ambiente: `psycopg2`, `openpyxl` (via Python).
-Nada precisa ser instalado.
-
-=======
-# controle_po
->>>>>>> 7acc5ae747616ce626a21a02c0cb28612b46f3f2
+`psycopg2` e `openpyxl` (Python).

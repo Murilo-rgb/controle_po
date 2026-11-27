@@ -4,3 +4,4 @@ Files/
 *.xlsx
 *.csv
 .env
+logs/
