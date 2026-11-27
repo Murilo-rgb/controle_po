@@ -32,6 +32,27 @@ import openpyxl
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
+def _load_dotenv():
+    """Carrega .env (se existir) sem dependencia externa.
+
+    As variaveis de ambiente reais tem precedencia (setdefault nao sobrescreve
+    o que ja foi definido pelo shell/PM2).
+    """
+    env_path = os.path.join(BASE_DIR, ".env")
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            os.environ.setdefault(key.strip(), val.strip())
+
+
+_load_dotenv()
+
 # pasta onde os arquivos importados sao salvos/lidos
 FILES_DIR = os.path.join(BASE_DIR, "Files")
 
@@ -40,89 +61,137 @@ DB = dict(
     host=os.environ.get("DB_PGC_HOST", "10.230.43.181"),
     port=int(os.environ.get("DB_PGC_PORT", "5432")),
     user=os.environ.get("DB_PGC_USER", "jose_faria"),
-    password=os.environ.get("DB_PGC_PASSWORD", "vXsEha3PYB"),
+    password=os.environ.get("DB_PGC_PASSWORD", ""),
     dbname=os.environ.get("DB_PGC_DATABASE", "db_gerencial"),
 )
 
 SCHEMA = "db_po"
 TABLE = "controle_po"
-# tabela de vinculo PO <-> arquivo importado (todas as colunas sao TEXT)
-TABLE_ARQUIVO = "controle_po_arquivo"
+# Modelo single-table: os dados vivem somente em db_po.controle_po.
 
-# ---- mapeamento: CABEÇALHO NORMALIZADO da planilha -> CAMPO do banco ----
+# ---- mapeamento: CABECALHO NORMALIZADO da planilha -> CAMPO do banco ----
+# IMPORTACAO = todas as colunas uteis do export "Export SAP": as 28 colunas SAP
+# + as 14 colunas de controle interno (Concatenar, Projeto, Competencia, Obs,
+# Status Pgto., Descricao da PO, ID HOT, PDF, Conferencia, REF NF, Status final,
+# Protocolo NFS, Busca Contratos, Nome Projeto), que tambem vem no arquivo.
+# Nenhuma delas e manual: o banco deve refletir exatamente a planilha.
+# Fica de fora apenas APP_ONLY_COLUMNS (campos que existem so no app).
 FIELD_MAP = {
+    # --- identificacao da PO ---
     "documento de compras": "documento_de_compras",
     "item": "item",
     "contrato basico": "contrato_basico",
-    "data do documento": "data_documento",
-    "preco liquido": "preco_liquido",
-    "a ser fornecido valor": "a_ser_fornecido_valor",
-    "ainda a faturar valor": "ainda_a_faturar_valor",
     "codigo de eliminacao": "codigo_eliminacao",
-    "codigo de imposto": "codigo_imposto",
+    # --- documento ---
     "tipo doc compras": "tipo_doc_compras",
-    "ctg doc compras": "ctg_doc_compras",
+    "data do documento": "data_documento",
+    # --- fornecedor / contrato ---
+    "no pacote": "numero_pacote",
     "fornecedor centro fornecedor": "fornecedor_centro_fornecedor",
-    "organizacao compras": "organizacao_compras",
-    "grupo compradores": "grupo_compradores",
-    "material": "material",
-    "texto breve": "texto_breve",
-    "grupo mercadorias": "grupo_mercadorias",
-    "grupo de mercadorias": "grupo_mercadorias",
-    "historico pedido docum solrem": "historico_pedido_docum_sol_rem",
-    "categoria do item": "categoria_item",
-    "categoria do item_2": "categoria_item_2",
-    "ctg classcont": "ctg_class_cont",
-    "numero acompanhamento": "numero_acompanhamento",
-    "centro": "centro",
-    "deposito": "deposito",
-    "qtd pedido": "qtd_pedido",
-    "um pedido": "um_pedido",
-    "qtd na unid gestestoq": "qtd_unid_gest_estoq",
-    "unidade manutencao estoque": "unidade_manutencao_estoque",
-    "preco liquido": "preco_liquido",
-    "moeda": "moeda",
-    "unidade preco": "unidade_preco",
-    "contrato basico": "contrato_basico",
-    "it contrato superior": "it_contrato_superior",
-    "valor fixado": "valor_fixado",
-    "valor global pendente": "valor_global_pendente",
-    "valor pendente": "valor_pendente",
-    "valor solicitado": "valor_solicitado",
-    "quantidade prevista": "quantidade_prevista",
-    "qtd prev pendente": "qtd_prev_pendente",
-    "qtd solicit anterior": "qtd_solicit_anterior",
-    "inicio per validade": "inicio_per_validade",
-    "fim da validade": "fim_validade",
-    "a ser fornecida quantidade": "a_ser_fornecida_quantidade",
-    "a ser fornecido valor": "a_ser_fornecido_valor",
-    "ainda a faturar quantidade": "ainda_a_faturar_quantidade",
-    "ainda a faturar valor": "ainda_a_faturar_valor",
-    "prz apresent cotacao": "prz_apresent_cotacao",
-    "origem": "origem",
-    "rfq coletiva": "rfq_coletiva",
-    "num itens": "num_itens",
-    "codigo de controle": "codigo_controle",
-    "reg info compras": "reg_info_compras",
-    "numero pacote": "numero_pacote",
-    "grupo liberacao": "grupo_liberacao",
-    "estrat de liberacao": "estrat_de_liberacao",
-    "estado de liberacao": "estado_liberacao",
-    "codigo de liberacao": "codigo_liberacao",
-    "dep saida do estq": "dep_saida_do_estq",
     "nome de fornecedor": "nome_fornecedor",
-    "unid prec pedido": "unid_prec_pedido",
+    "it contrato superior": "it_contrato_superior",
+    # --- material / texto ---
+    "texto breve": "texto_breve",
+    "material": "material",
+    "grupo de mercadorias": "grupo_mercadorias",
+    # --- organizacao ---
+    "organizacao compras": "organizacao_compras",
+    "grupo de compradores": "grupo_compradores",
+    "ctg classcont": "ctg_class_cont",
+    "no acompanhamento": "numero_acompanhamento",
+    "centro": "centro",
     "domicilio fiscal": "domicilio_fiscal",
+    # --- quantidades e precos ---
+    "qtd pedido": "qtd_pedido",
+    "unid prc pedido": "unid_prec_pedido",
+    "num itens": "num_itens",
+    "unidade preco": "unidade_preco",
+    "moeda": "moeda",
+    "preco liquido": "preco_liquido",
+    "faturado ainda a faturar valor": "ainda_a_faturar_valor",
+    "pendente a ser fornecido valor": "a_ser_fornecido_valor",
     "valor liquido pedido": "valor_liquido_pedido",
-    "incompleto": "incompleto",
-    "qtd notificada": "qtd_notificada",
-    "numero da hierarquia": "numero_hierarquia",
-    "numero externo ordenacao": "numero_externo_ordenacao",
-    "ctg externa hierarquia": "ctg_externa_hierarquia",
-    "urgencia necessidade": "urgencia_necessidade",
-    "prior necessario": "prior_neces",
-    "numero de documento configurável": "numero_documento_configuravel",
+    # --- colunas de controle interno (vem na MESMA planilha, nao sao manuais) ---
+    "concatenar": "concatenar",
+    "busca contratos": "busca_contratos",
+    "projeto": "projeto",
+    "nome projeto": "nome_projeto",
+    "competencia": "competencia",
+    "obs": "obs",
+    "status pgto": "status_pgto",
+    "descricao da po": "descricao_po",
+    "id hot": "id_hot",
+    "pdf": "pdf",
+    "conferencia": "conferencia",
+    "ref nf": "ref_nf",
+    "status final": "status_final",
+    "protocolo nfs": "protocolo_nfs",
 }
+
+# Formato de saida das colunas que chegam como DATA no Excel.
+# Competencia vem como 'mmm-yy' no arquivo (mes/ano) e a tela espera MM/AAAA
+# (ehFutura/pesoComp usam a regex (\d{2})/(\d{4})).
+DATE_FORMATS = {
+    "competencia": "%m/%Y",
+    "conferencia": "%d/%m/%Y",
+}
+
+# Cabecalho normalizado da celula que carrega a data da base (=HOJE() do Excel).
+# Nao entra no FIELD_MAP: o valor existe so na primeira linha da planilha e e
+# aplicado a TODAS as linhas do arquivo por import_file().
+REF_HEADER = "data de referencia"
+
+# Campos que existem SOMENTE no app (nao vem do Excel): gravados apenas pelo
+# modal de edicao da PO. A importacao nunca toca nestas colunas.
+APP_ONLY_COLUMNS = ("nome_do_servico",)
+
+# ---- colunas do export CSV (mesma ordem e rotulos do arquivo "Export SAP") ----
+# (coluna_no_banco, rotulo_original_no_arquivo)
+EXPORT_COLUMNS = [
+    ("documento_de_compras", "Documento de compras"),
+    ("item", "Item"),
+    ("codigo_eliminacao", "Código de eliminação"),
+    ("tipo_doc_compras", "Tipo doc.compras"),
+    ("data_documento", "Data do documento"),
+    ("contrato_basico", "Contrato básico"),
+    ("numero_pacote", "Nº pacote"),
+    ("fornecedor_centro_fornecedor", "Fornecedor/centro fornecedor"),
+    ("nome_fornecedor", "Nome de fornecedor"),
+    ("texto_breve", "Texto breve"),
+    ("qtd_pedido", "Qtd.pedido"),
+    ("unid_prec_pedido", "Unid.prç.pedido"),
+    ("grupo_mercadorias", "Grupo de mercadorias"),
+    ("material", "Material"),
+    ("organizacao_compras", "Organização compras"),
+    ("grupo_compradores", "Grupo de compradores"),
+    ("ctg_class_cont", "Ctg.ClassCont."),
+    ("numero_acompanhamento", "Nº acompanhamento"),
+    ("centro", "Centro"),
+    ("it_contrato_superior", "It.contrato superior"),
+    ("domicilio_fiscal", "Domicílio fiscal"),
+    ("num_itens", "Núm.itens"),
+    ("unidade_preco", "Unidade preço"),
+    ("moeda", "Moeda"),
+    ("preco_liquido", "Preço líquido"),
+    ("ainda_a_faturar_valor", "Faturado / Ainda a faturar (valor)"),
+    ("a_ser_fornecido_valor", "Pendente / a ser fornecido (valor"),
+    ("valor_liquido_pedido", "Valor líquido pedido"),
+    ("concatenar", "Concatenar"),
+    ("busca_contratos", "Busca Contratos"),
+    ("projeto", "Projeto"),
+    ("nome_projeto", "Nome Projeto"),
+    ("competencia", "Competência"),
+    ("obs", "Obs.:"),
+    ("status_pgto", "Status Pgto."),
+    ("descricao_po", "Descrição da PO"),
+    ("id_hot", "ID HOT"),
+    ("pdf", "PDF"),
+    ("conferencia", "Conferência"),
+    ("ref_nf", "REF NF"),
+    ("status_final", "Status final"),
+    ("protocolo_nfs", "Protocolo NFS"),
+    ("data_referencia", "Data de Referência"),
+]
 
 
 def get_conn():
@@ -130,100 +199,86 @@ def get_conn():
 
 
 def ensure_table():
+    """Garante a UNICA tabela: db_po.controle_po (todas as colunas sao TEXT).
+
+    Modelo single-table: nao existem mais controle_po_aux / controle_po_arquivo.
+    A coluna ``data_referencia`` guarda a data DA BASE (a data do export: celula
+    "Data de Referencia" da planilha, ou a data no nome do arquivo). O
+    import_file carimba esse valor em todas as linhas e o reescreve na
+    reimportacao, entao a base acompanha o dia do arquivo. O DEFAULT
+    current_date abaixo e apenas rede de seguranca para INSERTs sem o valor.
+    """
     con = get_conn()
     cur = con.cursor()
     cur.execute("CREATE SCHEMA IF NOT EXISTS %s" % SCHEMA)
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS {s}.{t} (
-            id                   BIGSERIAL PRIMARY KEY,
-            documento_de_compras TEXT,
-            item                 TEXT,
-            contrato_basico      TEXT,
-            data_documento       DATE,
-            preco_liquido        NUMERIC(18,2),
-            a_ser_fornecido_valor NUMERIC(18,2),
-            ainda_a_faturar_valor NUMERIC(18,2),
-            nome_do_servico      TEXT DEFAULT '-',
-            competencia          TEXT DEFAULT '-',
-            arquivo_origem       TEXT,
-            importado_em         TIMESTAMP WITHOUT TIME ZONE DEFAULT now(),
+            id                    BIGSERIAL PRIMARY KEY,
+            documento_de_compras  TEXT,
+            item                  TEXT,
+            contrato_basico       TEXT,
+            data_documento        TEXT,
+            preco_liquido         TEXT,
+            a_ser_fornecido_valor TEXT,
+            ainda_a_faturar_valor TEXT,
+            nome_do_servico       TEXT DEFAULT '-',
+            competencia           TEXT DEFAULT '-',
+            arquivo_origem        TEXT,
+            data_referencia       TEXT DEFAULT to_char(current_date, 'YYYY-MM-DD'),
+            codigo_eliminacao     TEXT,
             CONSTRAINT uq_controle_po UNIQUE (documento_de_compras, item, contrato_basico)
         )
         """.format(s=SCHEMA, t=TABLE)
     )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS {s}.controle_po_aux (
-            id                   BIGSERIAL PRIMARY KEY,
-            nome_do_projeto      TEXT NOT NULL,
-            contrato_basico      TEXT NOT NULL,
-            importado_em         TIMESTAMP WITHOUT TIME ZONE DEFAULT now(),
-            CONSTRAINT uq_controle_po_aux UNIQUE (nome_do_projeto, contrato_basico)
+    # blindagem idempotente: garante que TODAS as colunas usadas pela importacao
+    # e pelas edicoes manuais existam (cobre instalacao nova e tabela antiga).
+    colunas = [
+        "documento_de_compras", "item", "contrato_basico", "data_documento",
+        "preco_liquido", "a_ser_fornecido_valor", "ainda_a_faturar_valor",
+        "codigo_eliminacao", "codigo_imposto", "tipo_doc_compras", "ctg_doc_compras",
+        "fornecedor_centro_fornecedor", "organizacao_compras", "grupo_compradores",
+        "historico_pedido_docum_sol_rem", "material", "texto_breve", "grupo_mercadorias",
+        "categoria_item", "categoria_item_2", "ctg_class_cont", "numero_acompanhamento",
+        "centro", "deposito", "qtd_pedido", "um_pedido", "qtd_unid_gest_estoq",
+        "unidade_manutencao_estoque", "moeda", "unidade_preco", "it_contrato_superior",
+        "valor_fixado", "valor_global_pendente", "valor_pendente", "valor_solicitado",
+        "quantidade_prevista", "qtd_prev_pendente", "qtd_solicit_anterior",
+        "inicio_per_validade", "fim_validade", "a_ser_fornecida_quantidade",
+        "ainda_a_faturar_quantidade", "prz_apresent_cotacao", "origem", "rfq_coletiva",
+        "num_itens", "codigo_controle", "reg_info_compras", "numero_pacote",
+        "grupo_liberacao", "estrat_de_liberacao", "estado_liberacao", "codigo_liberacao",
+        "dep_saida_do_estq", "nome_fornecedor", "unid_prec_pedido", "domicilio_fiscal",
+        "valor_liquido_pedido", "incompleto", "qtd_notificada", "numero_hierarquia",
+        "numero_externo_ordenacao", "ctg_externa_hierarquia", "urgencia_necessidade",
+        "prior_neces", "numero_documento_configuravel", "nome_do_servico",
+        "competencia", "arquivo_origem",
+        # colunas manuais novas (Excel laranja)
+        "concatenar", "busca_contratos", "projeto", "nome_projeto", "obs",
+        "status_pgto", "descricao_po", "id_hot", "pdf", "conferencia",
+        "ref_nf", "status_final", "protocolo_nfs",
+    ]
+    for col in colunas:
+        cur.execute(
+            "ALTER TABLE {s}.{t} ADD COLUMN IF NOT EXISTS {c} TEXT".format(
+                s=SCHEMA, t=TABLE, c=col
+            )
         )
-        """.format(s=SCHEMA)
-    )
-    # blindagem: garante que a coluna de eliminacao exista mesmo se a
-    # tabela foi criada fora desta aplicacao
+    # data_referencia: a data da base vem do proprio arquivo (ver import_file);
+    # o DEFAULT so cobre INSERT feito fora da importacao.
     cur.execute(
-        "ALTER TABLE {s}.{t} ADD COLUMN IF NOT EXISTS codigo_eliminacao TEXT".format(
+        "ALTER TABLE {s}.{t} ADD COLUMN IF NOT EXISTS data_referencia TEXT "
+        "DEFAULT to_char(current_date, 'YYYY-MM-DD')".format(s=SCHEMA, t=TABLE)
+    )
+    cur.execute(
+        "ALTER TABLE {s}.{t} ALTER COLUMN data_referencia "
+        "SET DEFAULT to_char(current_date, 'YYYY-MM-DD')".format(s=SCHEMA, t=TABLE)
+    )
+    # importado_em nao e mais usada (substituida por data_referencia).
+    cur.execute(
+        "ALTER TABLE {s}.{t} DROP COLUMN IF EXISTS importado_em".format(
             s=SCHEMA, t=TABLE
         )
-    )
-    # ---- tabela de vinculo PO <-> arquivo importado ----
-    # Guarda o HISTORICO de quais arquivos contem cada PO.
-    # A gravacao e sempre ON CONFLICT DO NOTHING: nunca sobrescreve nem apaga.
-    # Todas as colunas sao TEXT (inclusive importado_em), por requisito.
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS {s}.{t} (
-            documento_de_compras TEXT,
-            item                 TEXT,
-            contrato_basico      TEXT,
-            arquivo_origem       TEXT,
-            importado_em         TEXT DEFAULT to_char(now(), 'YYYY-MM-DD HH24:MI:SS'),
-            CONSTRAINT pk_controle_po_arquivo
-                UNIQUE (documento_de_compras, item, contrato_basico, arquivo_origem)
-        )
-        """.format(s=SCHEMA, t=TABLE_ARQUIVO)
-    )
-    # migracao: se a tabela ja existia com importado_em TIMESTAMP, converte
-    # para TEXT preservando os valores (formato 'YYYY-MM-DD HH24:MI:SS'),
-    # que ordenam corretamente como texto.
-    cur.execute(
-        """
-        SELECT data_type FROM information_schema.columns
-        WHERE table_schema = %s AND table_name = %s AND column_name = 'importado_em'
-        """,
-        (SCHEMA, TABLE_ARQUIVO),
-    )
-    row = cur.fetchone()
-    if row and row[0].lower() != "text":
-        cur.execute(
-            """
-            ALTER TABLE {s}.{t}
-                ALTER COLUMN importado_em TYPE TEXT
-                USING to_char(importado_em, 'YYYY-MM-DD HH24:MI:SS')
-            """.format(s=SCHEMA, t=TABLE_ARQUIVO)
-        )
-        cur.execute(
-            """
-            ALTER TABLE {s}.{t}
-                ALTER COLUMN importado_em
-                SET DEFAULT to_char(now(), 'YYYY-MM-DD HH24:MI:SS')
-            """.format(s=SCHEMA, t=TABLE_ARQUIVO)
-        )
-    # retroalimentacao: registra o vinculo das POs que ja existem no banco
-    # (coluna arquivo_origem) na nova tabela de vinculo. Roda uma unica vez
-    # com efeito, pois nas execucoes seguintes nao ha nada novo a copiar.
-    cur.execute(
-        """
-        INSERT INTO {s}.{t} (documento_de_compras, item, contrato_basico, arquivo_origem)
-        SELECT documento_de_compras, item, contrato_basico, arquivo_origem
-        FROM {s}.{c}
-        WHERE arquivo_origem IS NOT NULL AND trim(arquivo_origem) <> ''
-        ON CONFLICT DO NOTHING
-        """.format(s=SCHEMA, t=TABLE_ARQUIVO, c=TABLE)
     )
     con.commit()
     cur.close()
@@ -237,7 +292,10 @@ def norm(s):
     s = unicodedata.normalize("NFKD", str(s))
     s = "".join(c for c in s if not unicodedata.combining(c))
     s = s.lower()
-    s = re.sub(r"[()]", " ", s)
+    # Remove a pontuacao usada pelos cabecalhos do SAP ("Tipo doc.compras",
+    # "Ctg.ClassCont.", "Nº pacote", "Unid.prç.pedido", "Faturado / Ainda a
+    # faturar (valor)"), para o mesmo campo casar independente do export.
+    s = re.sub(r"[()./\-:%]", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
@@ -323,7 +381,9 @@ def _rows_from_csv_bytes(data):
 
 def _records_from_rows(col_map, rows):
     recs = []
-    PRIMARIOS = set(FIELD_MAP)   # chaves normalizadas dos campos estruturais
+    # Somente os campos realmente presentes no arquivo: se o export vier sem
+    # alguma coluna, ela simplesmente nao entra no INSERT/UPDATE.
+    presentes = [(k, c) for k, c in FIELD_MAP.items() if k in col_map]
 
     for row in rows:
         def val(header):
@@ -337,20 +397,33 @@ def _records_from_rows(col_map, rows):
 
         def get_str(header):
             v = val(header)
-            return None if v is None else str(v).strip()
+            if v is None:
+                return None
+            # Datas: o Excel entrega datetime; formata conforme a coluna.
+            if hasattr(v, "strftime"):
+                fmt = DATE_FORMATS.get(FIELD_MAP.get(header))
+                return v.strftime(fmt) if fmt else str(v).strip()
+            # numero inteiro guardado como float (ex.: 1958.0) -> "1958"
+            if isinstance(v, float) and v.is_integer():
+                return str(int(v))
+            return str(v).strip()
 
         doc = get_str("documento de compras")
         if doc is None or doc == "":
             continue
 
         rec = {}
-        for norm_key, db_col in FIELD_MAP.items():
+        for norm_key, db_col in presentes:
             rec[db_col] = get_str(norm_key)
 
-        # Campos que não vêm do arquivo, mas precisam existir no banco
-        rec.setdefault("nome_do_servico", "-")
-        rec.setdefault("competencia", "-")
-        rec.setdefault("arquivo_origem", os.path.basename(""))
+        # A planilha traz uma UNICA "Data de Referencia" (formula =HOJE() na
+        # primeira linha). O valor e guardado por registro so para o import_file
+        # carimbar a base inteira com ele.
+        if REF_HEADER in col_map:
+            idx = col_map[REF_HEADER][0]
+            v = row[idx] if idx is not None and idx < len(row) else None
+            d = parse_date(v)
+            rec["data_referencia"] = d.isoformat() if d else None
 
         recs.append(rec)
     return recs
@@ -368,52 +441,60 @@ def extract_records_bytes(name, data):
     return _records_from_rows(col_map, rows)
 
 
+def _data_do_nome_arquivo(nome):
+    """Extrai a data embutida no nome do export (ex.: 'Export SAP 27.11.2026.xlsx').
+
+    Fallback para quando a planilha nao traz a celula "Data de Referencia".
+    """
+    m = re.search(r"(\d{2})[._\-/](\d{2})[._\-/](\d{4})", os.path.basename(nome or ""))
+    if not m:
+        return None
+    try:
+        return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:
+        return None
+
+
 def import_file(path):
     with open(path, "rb") as f:
         data = f.read()
     recs = extract_records_bytes(path, data)
     orig = os.path.basename(path)
+
+    # ---- data de referencia da base (acompanha o arquivo, NAO fica congelada) ----
+    # 1) celula "Data de Referencia" da planilha - o =HOJE() do Excel, que muda
+    #    todo dia; 2) data no nome do arquivo; 3) data de hoje.
+    # O valor e carimbado em TODAS as linhas do arquivo e entra no
+    # ON CONFLICT DO UPDATE: ao importar o export do dia seguinte, a base inteira
+    # passa para a nova data (inclusive as POs que ja existiam).
+    ref = next((r.get("data_referencia") for r in recs if r.get("data_referencia")), None)
+    fonte = "planilha (Data de Referencia)"
+    if not ref:
+        d = _data_do_nome_arquivo(orig)
+        if d:
+            ref = d.isoformat()
+            fonte = "nome do arquivo"
+    if not ref:
+        ref = date.today().isoformat()
+        fonte = "data de hoje (fallback)"
+
     for r in recs:
         r["arquivo_origem"] = orig
+        r["data_referencia"] = ref
     con = get_conn()
     cur = con.cursor()
     if recs:
+        # Todas as colunas presentes no arquivo (SAP + controle interno) +
+        # arquivo_origem + data_referencia. Apenas APP_ONLY_COLUMNS fica de
+        # fora: esses campos so existem no app e sao gravados pelo modal da PO.
         cols = [
-            "documento_de_compras", "item", "contrato_basico", "data_documento",
-            "preco_liquido", "a_ser_fornecido_valor", "ainda_a_faturar_valor",
-            "codigo_eliminacao", "codigo_imposto", "tipo_doc_compras", "ctg_doc_compras",
-            "fornecedor_centro_fornecedor", "organizacao_compras", "grupo_compradores",
-            "historico_pedido_docum_sol_rem", "material", "texto_breve", "grupo_mercadorias",
-            "categoria_item", "categoria_item_2",
-            "ctg_class_cont", "numero_acompanhamento", "centro", "deposito",
-            "qtd_pedido", "um_pedido", "qtd_unid_gest_estoq",
-            "unidade_manutencao_estoque", "preco_liquido", "moeda", "unidade_preco",
-            "contrato_basico", "it_contrato_superior", "valor_fixado",
-            "valor_global_pendente", "valor_pendente", "valor_solicitado",
-            "quantidade_prevista", "qtd_prev_pendente", "qtd_solicit_anterior",
-            "inicio_per_validade", "fim_validade", "a_ser_fornecida_quantidade",
-            "a_ser_fornecido_valor", "ainda_a_faturar_quantidade",
-            "ainda_a_faturar_valor", "prz_apresent_cotacao", "origem",
-            "rfq_coletiva", "num_itens", "codigo_controle", "reg_info_compras",
-            "numero_pacote", "grupo_liberacao", "estrat_de_liberacao",
-            "estado_liberacao", "codigo_liberacao", "dep_saida_do_estq",
-            "nome_fornecedor", "unid_prec_pedido", "domicilio_fiscal",
-            "valor_liquido_pedido", "incompleto", "qtd_notificada",
-            "numero_hierarquia", "numero_externo_ordenacao",
-            "ctg_externa_hierarquia", "urgencia_necessidade", "prior_neces",
-            "numero_documento_configuravel", "nome_do_servico", "competencia",
-            "arquivo_origem"
+            c for c in dict.fromkeys(
+                list(FIELD_MAP.values()) + ["arquivo_origem", "data_referencia"]
+            )
+            if c in recs[0] and c not in APP_ONLY_COLUMNS
         ]
-        seen = set()
-        unique_cols = []
-        for c in cols:
-            if c not in seen:
-                seen.add(c)
-                unique_cols.append(c)
-        chunks = []
-        for r in recs:
-            row = tuple(r.get(c) for c in unique_cols)
-            chunks.append(row)
+        chaves = ("documento_de_compras", "item", "contrato_basico")
+        chunks = [tuple(r.get(c) for c in cols) for r in recs]
         insert_sql = (
             """
             INSERT INTO {s}.{t}
@@ -424,32 +505,26 @@ def import_file(path):
             """.format(
                 s=SCHEMA,
                 t=TABLE,
-                columns=", ".join(unique_cols),
-                update_cols=", ".join([f"{c} = EXCLUDED.{c}" for c in unique_cols])
+                columns=", ".join(cols),
+                update_cols=", ".join(
+                    [f"{c} = EXCLUDED.{c}" for c in cols if c not in chaves]
+                )
             )
         )
         psycopg2.extras.execute_values(cur, insert_sql, chunks, page_size=1000)
-        vinculo_sql = (
-            """
-            INSERT INTO {s}.{ta}
-                (documento_de_compras, item, contrato_basico, arquivo_origem)
-            VALUES %s
-            ON CONFLICT DO NOTHING
-            """.format(s=SCHEMA, ta=TABLE_ARQUIVO)
-        )
-        vinculos = [
-            (r["documento_de_compras"], r["item"], r["contrato_basico"], orig)
-            for r in recs
-        ]
-        if vinculos:
-            psycopg2.extras.execute_values(cur, vinculo_sql, vinculos, page_size=1000)
         con.commit()
 
     cur.execute("SELECT COUNT(*) FROM {s}.{t}".format(s=SCHEMA, t=TABLE))
     total = cur.fetchone()[0]
     cur.close()
     con.close()
-    return {"inserted": len(recs), "file": orig, "total": total}
+    return {
+        "inserted": len(recs),
+        "file": orig,
+        "total": total,
+        "data_referencia": ref,
+        "origem_data": fonte,
+    }
 
 def _to_cents(v):
     if v is None:
@@ -477,72 +552,52 @@ def _fmt_data(v):
 
 
 def fetch_arquivos():
-    """Lista os arquivos (bases) que ja foram importados, com a contagem de POs.
+    """Lista as bases (arquivo_origem) importadas, com a contagem de POs.
 
-    A contagem usa a tabela de vinculo, que guarda o historico: uma PO
-    compartilhada por dois arquivos conta em ambos.
+    Modelo single-table: le a propria db_po.controle_po. A data devolvida e a
+    ``data_referencia`` da base (a data do export, gravada pelo import_file),
+    usada tambem para ordenar: a base mais recente vem primeiro.
     """
     con = get_conn()
     cur = con.cursor()
     try:
         cur.execute(
             """
-            SELECT v.arquivo_origem, COUNT(*) AS qtd, MAX(v.importado_em) AS ult
-            FROM {s}.{t} v
-            WHERE v.arquivo_origem IS NOT NULL AND trim(v.arquivo_origem) <> ''
-            GROUP BY v.arquivo_origem
-            ORDER BY ult DESC, v.arquivo_origem
-            """.format(s=SCHEMA, t=TABLE_ARQUIVO)
-        )
-        return [{"arquivo": r[0], "count": r[1]} for r in cur.fetchall()]
-    finally:
-        cur.close()
-        con.close()
-
-
-def fetch_arquivos_por_po():
-    """Mapa {doc|item|contrato} -> [lista de arquivos que contem a PO]."""
-    con = get_conn()
-    cur = con.cursor()
-    try:
-        cur.execute(
-            """
-            SELECT documento_de_compras, item, contrato_basico, arquivo_origem
+            SELECT arquivo_origem, COUNT(*) AS qtd, MAX(data_referencia) AS ult
             FROM {s}.{t}
             WHERE arquivo_origem IS NOT NULL AND trim(arquivo_origem) <> ''
-            """.format(s=SCHEMA, t=TABLE_ARQUIVO)
+            GROUP BY arquivo_origem
+            ORDER BY ult DESC NULLS LAST, arquivo_origem
+            """.format(s=SCHEMA, t=TABLE)
         )
-        mapa = {}
-        for doc, item, contrato, arq in cur.fetchall():
-            chave = "%s|%s|%s" % (doc or "", item or "", contrato or "")
-            mapa.setdefault(chave, []).append(arq)
-        return mapa
+        return [
+            {"arquivo": r[0], "count": r[1], "data_referencia": r[2]}
+            for r in cur.fetchall()
+        ]
     finally:
         cur.close()
         con.close()
+
+
+# (removido) fetch_arquivos_por_po: no modelo single-table o vinculo PO<->arquivo
+# vem da propria coluna arquivo_origem da tabela controle_po.
 
 
 
 
 def fetch_pos(origem=None):
-    """Carrega as POs do banco.
+    """Carrega as POs da tabela unica db_po.controle_po.
 
-    Quando 'origem' e informada, devolve apenas as POs que pertencem a aquele
-    arquivo (base) importado. As edicoes manuais (nome_do_servico /
-    competencia) sao preservadas, porque vivem na tabela controle_po.
+    Quando 'origem' e informada, devolve apenas as POs daquele arquivo
+    (coluna arquivo_origem). O projeto vem da propria tabela (nome_projeto)
+    e as edicoes manuais sao preservadas por viverem na mesma linha.
     """
     con = get_conn()
     cur = con.cursor()
     filtro = ""
     params = []
     if origem:
-        filtro = (
-            " AND EXISTS (SELECT 1 FROM {s}.{ta} v "
-            "WHERE v.documento_de_compras = cp.documento_de_compras "
-            "AND v.item = cp.item "
-            "AND v.contrato_basico = cp.contrato_basico "
-            "AND v.arquivo_origem = %s)"
-        ).format(s=SCHEMA, ta=TABLE_ARQUIVO)
+        filtro += " AND cp.arquivo_origem = %s"
         params.append(origem)
     # Regra de eliminacao: traz somente as linhas em que codigo_eliminacao
     # NAO contem a letra L. Aplicado aqui, no SQL, para que o filtro de mes
@@ -555,12 +610,10 @@ def fetch_pos(origem=None):
                cp.documento_de_compras, cp.item, cp.contrato_basico, cp.data_documento,
                cp.preco_liquido, cp.a_ser_fornecido_valor, cp.ainda_a_faturar_valor,
                cp.nome_do_servico, cp.competencia,
-               aux.nome_do_projeto, cp.codigo_eliminacao
+               cp.nome_projeto, cp.codigo_eliminacao, cp.arquivo_origem
         FROM {s}.{t} cp
-        LEFT JOIN {s}.controle_po_aux aux
-            ON cp.contrato_basico = aux.contrato_basico
-        WHERE substring(cp.data_documento FROM 1 FOR 4) = '2026' {filtro}
-        ORDER BY cp.documento_de_compras, cp.item, cp.contrato_basico, aux.nome_do_projeto
+        WHERE 1=1 {filtro}
+        ORDER BY cp.documento_de_compras, cp.item, cp.contrato_basico, cp.nome_projeto
         """.format(s=SCHEMA, t=TABLE, filtro=filtro),
         params,
     )
@@ -568,10 +621,9 @@ def fetch_pos(origem=None):
     cur.close()
     con.close()
 
-    mapa_arq = fetch_arquivos_por_po()
     pos = []
     for r in rows:
-        chave = "%s|%s|%s" % (r[0] or "", r[1] or "", r[2] or "")
+        arq = (r[11] or "").strip()
         pos.append(
             {
                 "doc": r[0] or "",
@@ -587,26 +639,31 @@ def fetch_pos(origem=None):
                 # codigo de eliminacao do SAP: 'L' = PO cancelada,
                 # 'S' = eliminacao parcial, '' = sem eliminacao
                 "eliminacao": (r[10] or "").strip(),
-                "arquivos": sorted(mapa_arq.get(chave, [])),
+                "arquivos": [arq] if arq else [],
             }
         )
     return pos
 
 
 def fetch_projetos():
-    """
-    Retorna lista de projetos com nome e contrato basico da tabela auxiliar.
-    A contagem de POs vinculadas sera feita no frontend, analisando estado.pos.
+    """Retorna os projetos (nome_projeto -> contrato) da tabela unica.
+
+    No modelo single-table nao existe tabela auxiliar: um "projeto" e o
+    rotulo ``nome_projeto`` aplicado as POs de um ``contrato_basico``.
     """
     con = get_conn()
     cur = con.cursor()
+    # '-' e o marcador de "vazio" usado na planilha: precisa ficar fora da
+    # lista, senao a aba Projetos exibiria ~180 linhas chamadas "-".
     cur.execute(
         """
-        SELECT DISTINCT nome_do_projeto, contrato_basico
-        FROM %s.controle_po_aux
-        WHERE nome_do_projeto IS NOT NULL AND trim(nome_do_projeto) <> ''
-        ORDER BY nome_do_projeto
-        """ % SCHEMA
+        SELECT DISTINCT nome_projeto, contrato_basico
+        FROM %s.%s
+        WHERE nome_projeto IS NOT NULL
+          AND trim(nome_projeto) <> ''
+          AND trim(nome_projeto) <> '-'
+        ORDER BY nome_projeto
+        """ % (SCHEMA, TABLE)
     )
     rows = cur.fetchall()
     cur.close()
@@ -657,6 +714,37 @@ def find_latest_xlsx():
     exp = [f for f in files if os.path.basename(f).upper().startswith("EXPORT")]
     pool = exp if exp else files
     return max(pool, key=os.path.getmtime)
+
+
+def fetch_export(data_inicio=None, data_fim=None):
+    """Le as 43 colunas do export (SAP + controle interno + data_referencia).
+
+    Diferente de fetch_pos, NAO aplica o filtro de eliminacao 'L': o CSV traz
+    todas as POs. O filtro opcional e por data_documento (intervalo de/ate em
+    AAAA-MM-DD); comparamos apenas os 10 primeiros caracteres da data para
+    funcionar tanto se a coluna for TEXT quanto DATE.
+    """
+    con = get_conn()
+    cur = con.cursor()
+    cols = [c for c, _ in EXPORT_COLUMNS]
+    sql = "SELECT " + ", ".join(cols) + " FROM " + SCHEMA + "." + TABLE
+    cond = "left(data_documento::text, 10)"
+    filtros = []
+    params = []
+    if data_inicio:
+        filtros.append(cond + " >= %s")
+        params.append(data_inicio)
+    if data_fim:
+        filtros.append(cond + " <= %s")
+        params.append(data_fim)
+    if filtros:
+        sql += " WHERE " + " AND ".join(filtros)
+    sql += " ORDER BY documento_de_compras, item"
+    cur.execute(sql, params)
+    rows = cur.fetchall()
+    cur.close()
+    con.close()
+    return rows
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -737,6 +825,40 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "projetos": projetos})
             except Exception as e:
                 self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
+        elif u.path == "/api/export":
+            try:
+                qs = parse_qs(u.query)
+                data_inicio = (qs.get("data_inicio", [""])[0] or "").strip()
+                data_fim = (qs.get("data_fim", [""])[0] or "").strip()
+                rows = fetch_export(data_inicio or None, data_fim or None)
+                # CSV com separador ';' e BOM (acentos corretos no Excel)
+                buf = io.StringIO()
+                writer = csv.writer(buf, delimiter=";", lineterminator="\r\n")
+                writer.writerow([label for _, label in EXPORT_COLUMNS])
+                date_cols = ("data_documento", "data_referencia")
+                for r in rows:
+                    linha = []
+                    for idx, (col, _label) in enumerate(EXPORT_COLUMNS):
+                        v = r[idx]
+                        if v is None:
+                            linha.append("")
+                        elif col in date_cols:
+                            linha.append(_fmt_data(v))
+                        else:
+                            linha.append(str(v))
+                    writer.writerow(linha)
+                body = buf.getvalue().encode("utf-8-sig")
+                fname = "controle_po_export.csv"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="%s"' % fname)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
         elif u.path in ("/", "/index.html"):
             self._file(os.path.join(BASE_DIR, "index.html"), "text/html; charset=utf-8")
         elif u.path == "/favicon.ico":
@@ -790,7 +912,6 @@ class Handler(BaseHTTPRequestHandler):
                 con = get_conn()
                 cur = con.cursor()
                 cur.execute("TRUNCATE TABLE {s}.{t}".format(s=SCHEMA, t=TABLE))
-                cur.execute("TRUNCATE TABLE {s}.{ta}".format(s=SCHEMA, ta=TABLE_ARQUIVO))
                 con.commit()
                 cur.close()
                 con.close()
@@ -828,11 +949,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 con = get_conn()
                 cur = con.cursor()
+                # modelo single-table: "projeto" = rotulo nome_projeto
+                # aplicado a todas as POs do contrato_basico informado.
                 cur.execute(
                     """
-                    INSERT INTO {s}.controle_po_aux (nome_do_projeto, contrato_basico)
-                    VALUES (%s, %s)
-                    """.format(s=SCHEMA),
+                    UPDATE {s}.{t} SET nome_projeto = %s
+                    WHERE contrato_basico = %s
+                    """.format(s=SCHEMA, t=TABLE),
                     (nome, contrato),
                 )
                 con.commit()
@@ -862,18 +985,15 @@ class Handler(BaseHTTPRequestHandler):
                 cur = con.cursor()
                 cur.execute(
                     """
-                    DELETE FROM {s}.controle_po_aux
-                    WHERE nome_do_projeto = %s AND contrato_basico = %s
-                    """.format(s=SCHEMA),
+                    UPDATE {s}.{t} SET nome_projeto = NULL
+                    WHERE nome_projeto = %s AND contrato_basico = %s
+                    """.format(s=SCHEMA, t=TABLE),
                     (nome, contrato),
                 )
                 deleted = cur.rowcount
                 con.commit()
                 cur.close()
                 con.close()
-                if deleted == 0:
-                    self._json({"ok": False, "error": "Projeto não encontrado na tabela auxiliar."}, 404)
-                    return
                 self._json({"ok": True, "deleted": deleted, "projeto": {"nome": nome, "contrato": contrato}})
             except Exception as e:
                 import traceback
@@ -884,7 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    port = 3040
+    port = int(os.environ.get("PORT", "3040"))
     try:
         os.makedirs(FILES_DIR, exist_ok=True)
         ensure_table()

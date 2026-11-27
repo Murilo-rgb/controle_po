@@ -39,6 +39,7 @@ h1{margin:0 0 6px;font-size:30px;line-height:1.2;color:var(--txthi);letter-spaci
 .campo{background:var(--panel);border:1px solid var(--line2);color:var(--txt);border-radius:6px;padding:8px 11px;font-size:13px;outline:none;font-family:inherit}
 .campo::placeholder{color:var(--mut2)}
 .campo:focus{border-color:#5a5a5a}
+input[type="date"].campo{color-scheme:dark;min-width:132px}
 .busca{min-width:250px;flex:1;max-width:360px}
 select.campo{cursor:pointer}
 .check{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap}
@@ -178,6 +179,9 @@ tbody tr:hover td{background:#262626}
       <select class="campo" id="selMes2026"><option value="01/2026">Janeiro 2026</option><option value="02/2026">Fevereiro 2026</option><option value="03/2026">Março 2026</option><option value="04/2026">Abril 2026</option><option value="05/2026">Maio 2026</option><option value="06/2026">Junho 2026</option><option value="07/2026">Julho 2026</option><option value="08/2026">Agosto 2026</option><option value="09/2026">Setembro 2026</option><option value="10/2026">Outubro 2026</option><option value="11/2026">Novembro 2026</option><option value="12/2026">Dezembro 2026</option></select>
       <label class="check"><input type="checkbox" id="chkSaldo"> só com saldo a faturar</label>
       <span class="spacer"></span>
+      <input class="campo" id="expInicio" type="date" title="Data do documento — de">
+      <input class="campo" id="expFim" type="date" title="Data do documento — até">
+      <button class="btn btn-ghost" id="btnExportar" type="button">Exportar CSV</button>
       <button class="btn btn-green" id="btnSAP" type="button">Importar dados do SAP</button>
     </div>
 
@@ -711,6 +715,30 @@ document.querySelectorAll('.tab').forEach(btn => {
 });
 
 $('#btnSAP').addEventListener('click', importarDoSAP);
+
+function exportarCSV(){
+  const ini = $('#expInicio').value;
+  const fim = $('#expFim').value;
+  if (!ini || !fim){
+    toast('Informe as duas datas (de/até) para exportar.');
+    return;
+  }
+  if (ini > fim){
+    toast('A data inicial não pode ser maior que a final.');
+    return;
+  }
+  const url = BASE_URL + '/api/export?data_inicio=' + encodeURIComponent(ini) +
+              '&data_fim=' + encodeURIComponent(fim);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'controle_po_' + ini + '_a_' + fim + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  toast('Gerando CSV de ' + ini + ' a ' + fim + '...');
+}
+$('#btnExportar').addEventListener('click', exportarCSV);
+
 $('#btnVerificar').addEventListener('click', () => { carregarInfo(); toast('Verificando conexão...'); });
 
 $('#btnAtualizar').addEventListener('click', () => {
@@ -818,7 +846,9 @@ function abrirModalPO(po){
   const mSalvo = /\(([^()]+)\)\s*$/.exec(salvo);
   const contratoSalvo = mSalvo ? mSalvo[1] : '';
 
-  if (po.projeto && po.projeto !== '') {
+  // '-' e o marcador de vazio usado na planilha (coluna "Nome Projeto");
+  // sem esse teste o modal exibiria "Sugestao: -" para ~78% das linhas.
+  if (po.projeto && po.projeto !== '' && po.projeto !== '-') {
     sugestaoValor.textContent = po.projeto;
     sugestao.style.display = 'block';
     // ja deixa a opcao selecionada no dropdown (o value da option e o contrato)
