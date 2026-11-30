@@ -56,6 +56,72 @@ _load_dotenv()
 # pasta onde os arquivos importados sao salvos/lidos
 FILES_DIR = os.path.join(BASE_DIR, "Files")
 
+# ---- estado persistente do servidor (fora do banco) ----
+# Guarda metadados que nao pertencem as POs, como a data/hora da ultima
+# importacao do SAP (exibida no painel como "ultima atualizacao").
+STATE_FILE = os.path.join(BASE_DIR, "state.json")
+
+
+def _load_state():
+    """Le o state.json e devolve um dict ({} se nao existir ou for invalido)."""
+    try:
+        with open(STATE_FILE, "r", encoding="utf-8") as fh:
+            dados = json.load(fh)
+        return dados if isinstance(dados, dict) else {}
+    except (FileNotFoundError, ValueError, OSError):
+        return {}
+
+
+def _save_state(state):
+    """Grava o state.json de forma atomica (tmp + replace)."""
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATE_FILE)
+
+
+def mark_imported():
+    """Registra a data/hora local da ultima importacao do SAP bem-sucedida."""
+    state = _load_state()
+    state["ultima_atualizacao"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    _save_state(state)
+    return state["ultima_atualizacao"]
+
+
+def get_ultima_atualizacao():
+    """Data/hora da ultima importacao do SAP ('AAAA-MM-DD HH:MM:SS') ou None.
+
+    Se o state.json ainda nao existir (primeira execucao desta versao) e houver
+    planilhas em Files/, faz um backfill unico usando a data de modificacao do
+    export mais recente (aproximacao do momento em que ele foi importado).
+    """
+    valor = _load_state().get("ultima_atualizacao")
+    if valor:
+        return valor
+    # backfill unico (state.json ainda nao existia): usa o .xlsx mais recente
+    # disponivel -- primeiro em Files/ (pasta de importacao) e, na falta dele,
+    # na raiz do projeto -- como aproximacao do momento da importacao.
+    candidatos = []
+    latest = find_latest_xlsx()
+    if latest:
+        candidatos.append(latest)
+    else:
+        candidatos += [
+            f for f in glob.glob(os.path.join(BASE_DIR, "*.xlsx"))
+            if not os.path.basename(f).startswith("~$")
+        ]
+    if not candidatos:
+        return None
+    try:
+        newest = max(candidatos, key=os.path.getmtime)
+        ts = datetime.fromtimestamp(os.path.getmtime(newest)).strftime("%Y-%m-%d %H:%M:%S")
+        state = _load_state()
+        state["ultima_atualizacao"] = ts
+        _save_state(state)
+        return ts
+    except OSError:
+        return None
+
 # ---- configuracao do banco (pode sobrescrever por variaveis de ambiente) ----
 DB = dict(
     host=os.environ.get("DB_PGC_HOST", "10.230.43.181"),
@@ -141,9 +207,18 @@ DATE_FORMATS = {
 # aplicado a TODAS as linhas do arquivo por import_file().
 REF_HEADER = "data de referencia"
 
-# Campos que existem SOMENTE no app (nao vem do Excel): gravados apenas pelo
-# modal de edicao da PO. A importacao nunca toca nestas colunas.
-APP_ONLY_COLUMNS = ("nome_do_servico",)
+# Campos que apenas o app grava (modal de edicao da PO). A importacao nunca
+# toca nestas colunas, entao uma nova base do SAP NAO sobrescreve o que foi
+# digitado a mao. nome_do_servico sempre foi manual; os demais ja vieram do
+# Excel em cargas antigas e a partir daqui passam a ser 100% manuais.
+APP_ONLY_COLUMNS = (
+    "nome_do_servico",
+    "descricao_po",
+    "obs",
+    "id_hot",
+    "pdf",
+    "protocolo_nfs",
+)
 
 # ---- colunas do export CSV (mesma ordem e rotulos do arquivo "Export SAP") ----
 # (coluna_no_banco, rotulo_original_no_arquivo)
@@ -254,7 +329,7 @@ def ensure_table():
         "prior_neces", "numero_documento_configuravel", "nome_do_servico",
         "competencia", "arquivo_origem",
         # colunas manuais novas (Excel laranja)
-        "concatenar", "busca_contratos", "projeto", "nome_projeto", "obs",
+        "concatenar", "busca_contratos", "projeto", "nome_projeto", "ciclo", "obs",
         "status_pgto", "descricao_po", "id_hot", "pdf", "conferencia",
         "ref_nf", "status_final", "protocolo_nfs",
     ]
@@ -526,6 +601,197 @@ def import_file(path):
         "origem_data": fonte,
     }
 
+
+# ---------- base de referencia (Contrato -> Projeto / Nome Projeto / Ciclo) ----------
+def _achar_referencia_cgc():
+    """Localiza o .xlsx da base de referencia (Contrato -> Projeto/Nome/Ciclo).
+
+    Procura primeiro em Files/ e depois na raiz do projeto, escolhendo o mais
+    recente (mtime) cujo nome comece por 'Referencia_Base_CGC'.
+    """
+    candidatos = []
+    for pasta in (FILES_DIR, BASE_DIR):
+        candidatos += [
+            f for f in glob.glob(os.path.join(pasta, "*.xlsx"))
+            if os.path.basename(f).upper().startswith("REFERENCIA_BASE_CGC")
+            and not os.path.basename(f).startswith("~$")
+        ]
+    if not candidatos:
+        return None
+    return max(candidatos, key=os.path.getmtime)
+
+
+def _norm_contrato(v):
+    """Normaliza o numero do contrato para comparar com contrato_basico (TEXT)."""
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    s = str(v).strip()
+    if re.fullmatch(r"\d+\.0", s):
+        s = s[:-2]
+    return s
+
+
+def load_referencia_cgc(path=None):
+    """Le a base de referencia e devolve {contrato: {projeto, nome_projeto, ciclos}}.
+
+    A planilha mapeia Contrato -> Projeto (numero), Nome Projeto e Ciclo, com o
+    cabecalho em 'Contrato', 'Projeto', 'Nome Projeto' e 'Ciclo' (comparados por
+    ``norm``). A primeira linha de titulo, se existir, e ignorada: localizamos o
+    cabecalho pela presenca de 'contrato' e 'projeto'. Um mesmo contrato pode
+    aparecer em varias linhas (projetos/ciclos distintos), por isso os ciclos
+    sao agregados numa lista de valores unicos.
+    """
+    path = path or _achar_referencia_cgc()
+    if not path or not os.path.exists(path):
+        return {}
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        for ws in wb.worksheets:
+            primeiras = list(ws.iter_rows(min_row=1, max_row=10, values_only=True))
+            for hi, row in enumerate(primeiras):
+                col = {}
+                for idx, cell in enumerate(row):
+                    if cell is not None and str(cell).strip():
+                        col[norm(str(cell).strip())] = idx
+                if "contrato" in col and "projeto" in col:
+                    def _v(r, nome):
+                        i = col.get(nome)
+                        if i is None or i >= len(r):
+                            return None
+                        return r[i]
+
+                    mapa = {}
+                    for r in ws.iter_rows(min_row=hi + 2, values_only=True):
+                        contrato = _norm_contrato(_v(r, "contrato"))
+                        if not contrato:
+                            continue
+                        projeto = "" if _v(r, "projeto") is None else str(_v(r, "projeto")).strip()
+                        nome = "" if _v(r, "nome projeto") is None else str(_v(r, "nome projeto")).strip()
+                        ciclo = "" if _v(r, "ciclo") is None else str(_v(r, "ciclo")).strip()
+                        d = mapa.setdefault(
+                            contrato,
+                            {"projeto": "", "nome_projeto": "", "ciclos": [], "pares": set()},
+                        )
+                        d["pares"].add((projeto, nome))
+                        if not d["projeto"] and projeto:
+                            d["projeto"] = projeto
+                        if not d["nome_projeto"] and nome:
+                            d["nome_projeto"] = nome
+                        if ciclo and ciclo not in d["ciclos"]:
+                            d["ciclos"].append(ciclo)
+                    return mapa
+        return {}
+    finally:
+        wb.close()
+
+
+def _ordem_referencia_cgc(path=None):
+    """Devolve {(contrato, numero_projeto): posicao} na planilha de referencia.
+
+    A posicao e o numero da linha (1-based) em que o par (Contrato, Projeto)
+    aparece pela primeira vez. Usada para exibir a aba Projetos na mesma ordem
+    da planilha (e nao em ordem alfabetica). Contratos/projetos ausentes da
+    referencia ficam de fora do dicionario (o chamador decide o fallback).
+    """
+    path = path or _achar_referencia_cgc()
+    if not path or not os.path.exists(path):
+        return {}
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        for ws in wb.worksheets:
+            primeiras = list(ws.iter_rows(min_row=1, max_row=10, values_only=True))
+            for hi, row in enumerate(primeiras):
+                col = {}
+                for idx, cell in enumerate(row):
+                    if cell is not None and str(cell).strip():
+                        col[norm(str(cell).strip())] = idx
+                if "contrato" in col and "projeto" in col:
+                    ci, pi = col["contrato"], col["projeto"]
+
+                    def _cel(r, i):
+                        return r[i] if i is not None and i < len(r) else None
+
+                    ordem = {}
+                    for pos, r in enumerate(ws.iter_rows(min_row=hi + 2, values_only=True), start=hi + 2):
+                        contrato = _norm_contrato(_cel(r, ci))
+                        if not contrato:
+                            continue
+                        v = _cel(r, pi)
+                        numero = "" if v is None else str(v).strip()
+                        # a primeira ocorrencia define a posicao exibida
+                        ordem.setdefault((contrato, numero), pos)
+                    return ordem
+        return {}
+    finally:
+        wb.close()
+
+
+def aplicar_referencia(path=None):
+    """Aplica a base de referencia ao controle_po.
+
+    - ``ciclo``: gravado a partir do Contrato. So e aplicado quando a referencia
+      traz um UNICO ciclo para o contrato; se houver mais de um, nao mexe.
+    - ``projeto`` / ``nome_projeto``: quando o contrato tem UMA UNICA combinacao
+      (numero, nome) na referencia, a planilha e autoritativa e sobrescreve o
+      valor vindo do SAP. Quando o contrato tem varias (contrato multiprojeto,
+      ex.: 5700022801 com 3 projetos), nao ha como saber a qual PO cada linha
+      pertence, entao apenas preenchemos lacunas ('-'/vazio) sem sobrescrever.
+
+    O join e pelo contrato: ``trim(contrato_basico) = Contrato``. Devolve o
+    total de linhas atualizadas.
+    """
+    ref = load_referencia_cgc(path)
+    if not ref:
+        return 0
+    con = get_conn()
+    cur = con.cursor()
+    atualizadas = 0
+    try:
+        for contrato, dados in ref.items():
+            ciclos = dados.get("ciclos") or []
+            ciclo = ciclos[0] if len(ciclos) == 1 else None
+            pares = dados.get("pares") or set()
+            unico = len(pares) == 1
+            projeto = nome = None
+            if unico:
+                projeto, nome = next(iter(pares))
+                projeto = projeto or None
+                nome = nome or None
+            cur.execute(
+                "UPDATE {s}.{t} SET "
+                "ciclo = COALESCE(%s, ciclo), "
+                "projeto = CASE "
+                "  WHEN %s THEN COALESCE(NULLIF(%s, ''), projeto) "
+                "  WHEN COALESCE(trim(projeto), '') IN ('', '-') "
+                "    THEN COALESCE(NULLIF(%s, ''), projeto) "
+                "  ELSE projeto END, "
+                "nome_projeto = CASE "
+                "  WHEN %s THEN COALESCE(NULLIF(%s, ''), nome_projeto) "
+                "  WHEN COALESCE(trim(nome_projeto), '') IN ('', '-') "
+                "    THEN COALESCE(NULLIF(%s, ''), nome_projeto) "
+                "  ELSE nome_projeto END "
+                "WHERE trim(contrato_basico) = %s".format(s=SCHEMA, t=TABLE),
+                (
+                    ciclo,
+                    unico,
+                    projeto or dados.get("projeto"),
+                    dados.get("projeto") or None,
+                    unico,
+                    nome or dados.get("nome_projeto"),
+                    dados.get("nome_projeto") or None,
+                    contrato,
+                ),
+            )
+            atualizadas += cur.rowcount
+        con.commit()
+    finally:
+        cur.close()
+        con.close()
+    return atualizadas
+
+
 def _to_cents(v):
     if v is None:
         return 0
@@ -610,7 +876,9 @@ def fetch_pos(origem=None):
                cp.documento_de_compras, cp.item, cp.contrato_basico, cp.data_documento,
                cp.preco_liquido, cp.a_ser_fornecido_valor, cp.ainda_a_faturar_valor,
                cp.nome_do_servico, cp.competencia,
-               cp.nome_projeto, cp.codigo_eliminacao, cp.arquivo_origem
+               cp.nome_projeto, cp.codigo_eliminacao, cp.arquivo_origem,
+               cp.projeto,
+               cp.descricao_po, cp.obs, cp.id_hot, cp.pdf, cp.protocolo_nfs
         FROM {s}.{t} cp
         WHERE 1=1 {filtro}
         ORDER BY cp.documento_de_compras, cp.item, cp.contrato_basico, cp.nome_projeto
@@ -636,10 +904,20 @@ def fetch_pos(origem=None):
                 "nomeServico": r[7] if r[7] is not None else "-",
                 "competencia": r[8] if r[8] is not None else "-",
                 "projeto": r[9] if r[9] is not None else "",
+                # Numero do projeto (coluna "Projeto" da base de referencia).
+                # Diferente de "projeto" (que carrega o NOME, vindo de
+                # nome_projeto): aqui vai o codigo, ex.: 'NRJCLA1292'.
+                "projetoNum": r[12] if r[12] is not None else "",
                 # codigo de eliminacao do SAP: 'L' = PO cancelada,
                 # 'S' = eliminacao parcial, '' = sem eliminacao
                 "eliminacao": (r[10] or "").strip(),
                 "arquivos": [arq] if arq else [],
+                # campos manuais (modal da PO): a importacao do SAP nao toca
+                "descricaoPo": r[13] if r[13] is not None else "",
+                "obs": r[14] if r[14] is not None else "",
+                "idHot": r[15] if r[15] is not None else "",
+                "pdf": r[16] if r[16] is not None else "",
+                "protocoloNfs": r[17] if r[17] is not None else "",
             }
         )
     return pos
@@ -657,28 +935,77 @@ def fetch_projetos():
     # lista, senao a aba Projetos exibiria ~180 linhas chamadas "-".
     cur.execute(
         """
-        SELECT DISTINCT nome_projeto, contrato_basico
+        SELECT DISTINCT nome_projeto, contrato_basico, projeto
         FROM %s.%s
         WHERE nome_projeto IS NOT NULL
           AND trim(nome_projeto) <> ''
           AND trim(nome_projeto) <> '-'
-        ORDER BY nome_projeto
         """ % (SCHEMA, TABLE)
     )
     rows = cur.fetchall()
     cur.close()
     con.close()
-    return [
-        {"nome": r[0], "contrato": r[1] or ""}
+    projetos = [
+        {
+            "nome": r[0],
+            "contrato": r[1] or "",
+            "projetoNum": r[2] or "",
+        }
         for r in rows if r[0]
     ]
+    # A planilha de referencia e a fonte da ordem exibida na aba Projetos: cada
+    # par (contrato, numero) recebe a posicao da sua primeira linha. O que nao
+    # estiver na referencia vai para o fim (999999) e, entre empates, ordena por
+    # nome e contrato para manter o resultado estavel.
+    ordem = _ordem_referencia_cgc()
+    projetos.sort(
+        key=lambda p: (
+            ordem.get(
+                (str(p["contrato"]).strip(), str(p["projetoNum"]).strip()),
+                999999,
+            ),
+            (p["nome"] or "").lower(),
+            str(p["contrato"]).strip(),
+        )
+    )
+    return projetos
 
 
-def update_po(doc, item, contrato, nome_servico, data_inicio, data_fim):
-    """Atualiza nome do servico e competencia (range) de uma PO.
+def _norm_manual_texto(v):
+    """Texto livre do modal: trim; vazio vira '-' (mesmo marcador da planilha)."""
+    return (v or "").strip() or "-"
 
-    Persiste no banco. nome_servico vazio vira '-'.
-    competencia vira 'inicio - fim' (ex: 01/10/2026 - 31/10/2026) ou '-' quando limpo.
+
+def _norm_id_hot(v):
+    """ID HOT do modal: so digitos, normalizado para 4 posicoes (ex.: 0123)."""
+    s = (v or "").strip()
+    if not s or s == "-":
+        return "-"
+    if not s.isdigit():
+        raise ValueError("ID HOT deve conter apenas numeros.")
+    return s.zfill(4)
+
+
+def _norm_pdf(v):
+    """PDF do modal: aceita S/Sim e N/Nao; vazio vira '-'."""
+    s = (v or "").strip().upper()
+    if not s or s == "-":
+        return "-"
+    if s in ("S", "SIM", "1", "TRUE"):
+        return "S"
+    if s in ("N", "NAO", "NÃO", "0", "FALSE"):
+        return "N"
+    raise ValueError("PDF deve ser Sim (S) ou Nao (N).")
+
+
+def update_po(doc, item, contrato, nome_servico, data_inicio, data_fim,
+              descricao_po=None, obs=None, id_hot=None, pdf=None,
+              protocolo_nfs=None):
+    """Atualiza os campos editaveis da PO no banco.
+
+    Alem de nome do servico e competencia (range), grava os campos manuais
+    (descricao_po, obs, id_hot, pdf, protocolo_nfs), que a importacao do SAP
+    NAO sobrescreve. Vazio vira '-' (mesmo marcador usado na planilha).
     Retorna o numero de linhas atualizadas.
     """
     nome_servico = (nome_servico or "").strip() or "-"
@@ -688,14 +1015,21 @@ def update_po(doc, item, contrato, nome_servico, data_inicio, data_fim):
         competencia = "{} - {}".format(ini, fim)
     else:
         competencia = "-"
+    descricao_po = _norm_manual_texto(descricao_po)
+    obs = _norm_manual_texto(obs)
+    id_hot = _norm_id_hot(id_hot)
+    pdf = _norm_pdf(pdf)
+    protocolo_nfs = _norm_manual_texto(protocolo_nfs)
     con = get_conn()
     cur = con.cursor()
     cur.execute(
-        "UPDATE {s}.{t} SET nome_do_servico = %s, competencia = %s "
+        "UPDATE {s}.{t} SET nome_do_servico = %s, competencia = %s, "
+        "descricao_po = %s, obs = %s, id_hot = %s, pdf = %s, protocolo_nfs = %s "
         "WHERE documento_de_compras = %s AND item = %s AND contrato_basico = %s".format(
             s=SCHEMA, t=TABLE
         ),
-        (nome_servico, competencia, doc, item, contrato),
+        (nome_servico, competencia, descricao_po, obs, id_hot, pdf, protocolo_nfs,
+         doc, item, contrato),
     )
     con.commit()
     updated = cur.rowcount
@@ -816,6 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
                     "table": TABLE,
                     "count": total,
                     "mes_vigente": mes_vigente,
+                    "ultima_atualizacao": get_ultima_atualizacao(),
                 })
             except Exception as e:
                 self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
@@ -900,6 +1235,19 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": False, "error": "Arquivo nao encontrado: %s" % full}, 404)
                     return
                 res = import_file(full)
+                # registra a data/hora da ultima importacao do SAP (state.json),
+                # devolvida tambem em /api/info como "ultima_atualizacao".
+                try:
+                    res["ultima_atualizacao"] = mark_imported()
+                except OSError as e:
+                    print("[aviso] nao foi possivel gravar state.json: %s" % e)
+                # enriquece as POs com a base de referencia
+                # (Contrato -> Projeto/Nome Projeto/Ciclo), se o arquivo existir.
+                try:
+                    res["referencia_atualizada"] = aplicar_referencia()
+                except Exception as e:
+                    print("[aviso] falha ao aplicar base de referencia: %s: %s"
+                          % (type(e).__name__, e))
                 pos = fetch_pos()
                 res.update({"ok": True, "pos": pos, "count": len(pos)})
                 self._json(res)
@@ -932,6 +1280,11 @@ class Handler(BaseHTTPRequestHandler):
                     payload.get("nome_servico"),
                     payload.get("data_inicio"),
                     payload.get("data_fim"),
+                    descricao_po=payload.get("descricao_po"),
+                    obs=payload.get("obs"),
+                    id_hot=payload.get("id_hot"),
+                    pdf=payload.get("pdf"),
+                    protocolo_nfs=payload.get("protocolo_nfs"),
                 )
                 pos = fetch_pos()
                 self._json({"ok": True, "updated": updated, "pos": pos, "count": len(pos)})
@@ -962,6 +1315,28 @@ class Handler(BaseHTTPRequestHandler):
                 cur.close()
                 con.close()
                 self._json({"ok": True, "projeto": {"nome": nome, "contrato": contrato}})
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                self._json({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 500)
+        elif u.path == "/api/referencia":
+            # Reaplica a base de referencia (Contrato -> Projeto/Nome/Ciclo)
+            # sem precisar reimportar o export do SAP.
+            try:
+                aplicado = aplicar_referencia()
+                # ?leve=1: so aplica e devolve a contagem (sem o payload das POs).
+                if (parse_qs(u.query).get("leve", [""])[0] or "") == "1":
+                    self._json({"ok": True, "aplicado": aplicado})
+                    return
+                pos = fetch_pos()
+                projetos = fetch_projetos()
+                self._json({
+                    "ok": True,
+                    "aplicado": aplicado,
+                    "pos": pos,
+                    "count": len(pos),
+                    "projetos": projetos,
+                })
             except Exception as e:
                 import traceback
                 traceback.print_exc()

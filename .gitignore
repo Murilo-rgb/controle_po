@@ -5,3 +5,5 @@ Files/
 *.csv
 .env
 logs/
+state.json
+state.json.tmp

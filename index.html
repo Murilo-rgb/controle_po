@@ -44,6 +44,7 @@ input[type="date"].campo{color-scheme:dark;min-width:132px}
 select.campo{cursor:pointer}
 .check{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap}
 .check input{accent-color:var(--green);width:14px;height:14px}
+.meses{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;flex-basis:100%}
 .spacer{flex:1}
 .btn{border-radius:6px;padding:8px 14px;font-size:13px;font-weight:600;cursor:pointer;border:1px solid transparent;transition:.15s;white-space:nowrap}
 .btn-ghost{background:transparent;border-color:var(--line2);color:var(--txt)}
@@ -82,6 +83,12 @@ tbody td{padding:8px 10px;border-bottom:1px solid #292929;white-space:nowrap;col
 tbody tr:last-child td{border-bottom:none}
 tbody tr:hover td{background:#262626}
 .num{text-align:right;font-variant-numeric:tabular-nums}
+/* ordenação por coluna (clique no cabeçalho) */
+thead th.sortable{cursor:pointer;user-select:none}
+thead th.sortable::after{content:'\2195';font-size:10px;opacity:.28;margin-left:4px}
+thead th.sortable.asc::after{content:'\25B2';opacity:.95}
+thead th.sortable.desc::after{content:'\25BC';opacity:.95}
+thead th.sortable.sorted{color:var(--txthi)}
 .tag{display:inline-block;border:1px solid var(--line2);background:#2a2a2a;border-radius:4px;padding:1px 8px;font-size:11.5px;color:#bdbdbd}
 .tag.nula{color:var(--orange);border-color:#5a3d24;background:#2c211a}
 .vazio{padding:32px 16px;text-align:center;color:var(--mut);font-size:13px}
@@ -160,6 +167,7 @@ tbody tr:hover td{background:#262626}
     </div>
     <div class="sync">
       <span class="chip">sincronizado: <b id="qtdPOs">0</b> POs, <b id="qtdProjetos">0</b> projeto(s)</span>
+      <span class="chip">última atualização: <b id="ultimaAtualizacao">—</b></span>
       <button class="link-btn" id="btnAtualizar" type="button">Atualizar agora</button>
       <button class="link-btn" id="btnRestaurar" type="button" style="display:none">restaurar exemplo</button>
     </div>
@@ -176,7 +184,10 @@ tbody tr:hover td{background:#262626}
     <div class="barra">
       <input class="campo busca" id="busca" type="search" placeholder="Buscar documento, item, serviço...">
       <select class="campo" id="selComp"><option value="todas">Todas as competências</option></select>
-      <select class="campo" id="selMes2026"><option value="01/2026">Janeiro 2026</option><option value="02/2026">Fevereiro 2026</option><option value="03/2026">Março 2026</option><option value="04/2026">Abril 2026</option><option value="05/2026">Maio 2026</option><option value="06/2026">Junho 2026</option><option value="07/2026">Julho 2026</option><option value="08/2026">Agosto 2026</option><option value="09/2026">Setembro 2026</option><option value="10/2026">Outubro 2026</option><option value="11/2026">Novembro 2026</option><option value="12/2026">Dezembro 2026</option></select>
+      <select class="campo" id="selAno"><option value="">Todos os anos</option></select>
+      <span class="meses" id="filtroMes">
+        <label class="check"><input type="checkbox" id="mesTodos" checked> Todos os meses</label>
+      </span>
       <label class="check"><input type="checkbox" id="chkSaldo"> só com saldo a faturar</label>
       <span class="spacer"></span>
       <input class="campo" id="expInicio" type="date" title="Data do documento — de">
@@ -196,11 +207,17 @@ tbody tr:hover td{background:#262626}
 
     <div class="moldura">
       <table>
-        <thead>
+        <thead id="theadPOs">
           <tr>
-            <th>Documento de compras</th><th>Item</th><th>Contrato básico</th><th>Data do documento</th>
-            <th class="num">Preço líquido</th><th class="num">A ser fornecido</th><th class="num">Ainda a faturar</th>
-            <th>Nome do serviço</th><th>Competência do pagamento</th>
+            <th class="sortable" data-col="doc" data-type="text">Documento de compras</th>
+            <th class="sortable" data-col="item" data-type="num">Item</th>
+            <th class="sortable" data-col="contrato" data-type="text">Contrato básico</th>
+            <th class="sortable" data-col="projetoNum" data-type="text">Número do Projeto</th>
+            <th class="sortable" data-col="data" data-type="date">Data do documento</th>
+            <th class="sortable num" data-col="preco" data-type="num">Preço líquido</th>
+            <th class="sortable num" data-col="aSerFornecido" data-type="num">A ser fornecido</th>
+            <th class="sortable" data-col="nomeServico" data-type="text">Nome do serviço</th>
+            <th class="sortable" data-col="competencia" data-type="text">Competência do pagamento</th>
           </tr>
         </thead>
         <tbody id="tbodyPOs"></tbody>
@@ -223,8 +240,14 @@ tbody tr:hover td{background:#262626}
 
     <div class="moldura sem-max secao">
       <table>
-        <thead>
-          <tr><th>Nome do projeto</th><th>Contrato básico</th><th class="num">POs vinculadas</th><th></th></tr>
+        <thead id="theadProj">
+          <tr>
+            <th class="sortable" data-col="nome" data-type="text">Nome do projeto</th>
+            <th class="sortable" data-col="projetoNum" data-type="text">Número do Projeto</th>
+            <th class="sortable" data-col="contrato" data-type="text">Contrato básico</th>
+            <th class="sortable num" data-col="n" data-type="num">POs vinculadas</th>
+            <th></th>
+          </tr>
         </thead>
         <tbody id="tbodyProjetos"></tbody>
       </table>
@@ -306,6 +329,25 @@ tbody tr:hover td{background:#262626}
       <input class="campo" id="mpoDataInicio" type="date">
       <input class="campo" id="mpoDataFim" type="date">
     </div>
+    <label class="mpo-label" for="mpoDescricao">Descrição PO</label>
+    <input class="campo" id="mpoDescricao" type="text" autocomplete="off">
+
+    <label class="mpo-label" for="mpoObs">OBS</label>
+    <input class="campo" id="mpoObs" type="text" autocomplete="off">
+
+    <label class="mpo-label" for="mpoIdHot">ID HOT</label>
+    <input class="campo" id="mpoIdHot" type="text" inputmode="numeric" maxlength="4" placeholder="4 dígitos (ex.: 0123)" autocomplete="off">
+
+    <label class="mpo-label" for="mpoNfs">NFS (Protocolo NFS)</label>
+    <input class="campo" id="mpoNfs" type="text" autocomplete="off">
+
+    <label class="mpo-label" for="mpoPdf">PDF</label>
+    <select class="campo" id="mpoPdf">
+      <option value="">-- vazio --</option>
+      <option value="S">Sim</option>
+      <option value="N">Não</option>
+    </select>
+
     <p class="mpo-dica">O texto será salvo no banco como "início a fim" (ex.: 01/10/2026 a 31/10/2026). Deixe tudo em branco para limpar.</p>
     <div class="mpo-acoes">
       <button class="btn btn-ghost" id="btnMpoCancelar" type="button">Cancelar</button>
@@ -356,7 +398,8 @@ async function carregarProjetos(){
     if (j && j.ok) {
       estado.projetos = (j.projetos || []).map(p => ({
         nome: p.nome || "",
-        contrato: p.contrato || ""
+        contrato: p.contrato || "",
+        projetoNum: p.projetoNum || ""
       }));
       const sel = $('#mpoProjeto');
       if (sel) {
@@ -465,6 +508,63 @@ function pesoComp(rot){
   return m ? Number(m[2])*12 + Number(m[1]) : 0;
 }
 
+/* ===== ordenação das tabelas por coluna (clique no cabeçalho) ===== */
+const ordenacaoPOs  = {col:null, dir:1, tipo:'text'};
+const ordenacaoProj = {col:null, dir:1, tipo:'text'};
+
+/* DD/MM/AAAA -> AAAAMMDD (comparável numericamente); vazio/inválido = 0 */
+function dataParaNum(s){
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(String(s == null ? '' : s));
+  return m ? Number(m[3])*10000 + Number(m[2])*100 + Number(m[1]) : 0;
+}
+
+/* valor comparável de um registro para a coluna/tipo informados */
+function valorOrdenacao(p, col, tipo){
+  if (tipo === 'num'){
+    const v = Number(p[col]);
+    return Number.isFinite(v) ? v : 0;
+  }
+  if (tipo === 'date') return dataParaNum(p[col]);
+  return String(p[col] == null ? '' : p[col]).toLowerCase();
+}
+
+function compararRegistros(a, b, col, tipo){
+  const va = valorOrdenacao(a, col, tipo);
+  const vb = valorOrdenacao(b, col, tipo);
+  if (va < vb) return -1;
+  if (va > vb) return 1;
+  return 0;
+}
+
+/* aplica a ordenação corrente a uma lista (cópia) e devolve-a */
+function aplicarOrdenacao(lista, ord){
+  if (!ord.col) return lista;
+  return lista.slice().sort((a, b) => compararRegistros(a, b, ord.col, ord.tipo) * ord.dir);
+}
+
+/* liga o clique nos cabeçalhos de uma tabela ao estado de ordenação */
+function configurarOrdenacao(theadId, ord, render){
+  const thead = document.getElementById(theadId);
+  if (!thead) return;
+  thead.querySelectorAll('th.sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const col = th.dataset.col, tipo = th.dataset.type || 'text';
+      if (ord.col === col){
+        ord.dir = -ord.dir;                     // mesma coluna: inverte (crescente <-> decrescente)
+      } else {
+        ord.col = col; ord.tipo = tipo; ord.dir = 1;  // nova coluna: começa crescente / A-Z
+      }
+      thead.querySelectorAll('th.sortable').forEach(x => {
+        x.classList.remove('asc', 'desc', 'sorted');
+        if (x.dataset.col === ord.col){
+          x.classList.add(ord.dir === 1 ? 'asc' : 'desc', 'sorted');
+        }
+      });
+      render();
+    });
+  });
+}
+
 /* extrai MM/AAAA da coluna data_documento.
    O banco guarda a data como TEXT no formato ISO (AAAA-MM-DD);
    aceita tambem DD/MM/AAAA caso o servidor ja devolva formatado. */
@@ -480,24 +580,107 @@ function mesAnoDaData(data){
   return null;
 }
 
+/* ===== filtros de ano e mês (por data do documento) ===== */
+const MESES_CURTOS = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+let mesesDisponiveis = [];          // "MM/AAAA" presentes em estado.pos
+let mesesSelecionados = new Set();  // meses marcados pelo usuário
+let mesTodosAtivo = true;           // true = "Todos os meses" (filtro de mês desligado)
+let anoFiltro = '';                 // '' = "Todos os anos"
+
+/* anos distintos presentes na base (a partir da data_documento) */
+function anosDaBase(){
+  const set = new Set();
+  estado.pos.forEach(p => {
+    const m = mesAnoDaData(p.data);
+    if (m) set.add(m.slice(3));
+  });
+  return Array.from(set).sort();
+}
+
+/* preenche o <select id="selAno"> preservando a seleção atual */
+function montarAnos(){
+  const sel = $('#selAno');
+  if (!sel) return;
+  const anos = anosDaBase();
+  if (anoFiltro && anos.indexOf(anoFiltro) === -1) anoFiltro = ''; // ano sumiu da base
+  sel.innerHTML = '<option value="">Todos os anos</option>' +
+    anos.map(a => '<option value="' + a + '">' + a + '</option>').join('');
+  sel.value = anoFiltro;
+}
+
+/* meses da base; se um ano estiver selecionado, restringe aos meses daquele ano */
+function mesesDaBase(){
+  const set = new Set();
+  estado.pos.forEach(p => {
+    const m = mesAnoDaData(p.data);
+    if (m && (!anoFiltro || m.endsWith('/' + anoFiltro))) set.add(m);
+  });
+  return Array.from(set).sort((a,b) => pesoComp(a) - pesoComp(b));
+}
+
+function rotuloMes(mesAno){
+  const m = /^(\d{2})\/(\d{4})$/.exec(mesAno);
+  if (!m) return mesAno;
+  const nome = MESES_CURTOS[Number(m[1]) - 1] || m[1];
+  return nome + '/' + m[2];
+}
+
+function montarMeses(){
+  mesesDisponiveis = mesesDaBase();
+  const validos = new Set(mesesDisponiveis);
+  mesesSelecionados = new Set(Array.from(mesesSelecionados).filter(m => validos.has(m)));
+
+  // "Todos" ativo ou nenhum mês escolhido => seleciona todos (sem filtro de mês)
+  if (mesTodosAtivo || !mesesSelecionados.size){
+    mesTodosAtivo = true;
+    mesesSelecionados = new Set(mesesDisponiveis);
+  }
+
+  const box = $('#filtroMes');
+  if (!box) return;
+  box.innerHTML =
+    '<label class="check"><input type="checkbox" id="mesTodos"' + (mesTodosAtivo ? ' checked' : '') + '> Todos os meses</label>' +
+    mesesDisponiveis.map(m =>
+      '<label class="check"><input type="checkbox" class="mes-ck" value="' + m + '"' +
+      (mesTodosAtivo ? ' checked disabled' : (mesesSelecionados.has(m) ? ' checked' : '')) + '> ' + rotuloMes(m) + '</label>'
+    ).join('');
+
+  $('#mesTodos').addEventListener('change', e => {
+    mesTodosAtivo = e.target.checked;
+    if (mesTodosAtivo) mesesSelecionados = new Set(mesesDisponiveis);
+    montarMeses();
+    renderPOs();
+  });
+
+  box.querySelectorAll('.mes-ck').forEach(ck => {
+    ck.addEventListener('change', () => {
+      if (ck.checked) mesesSelecionados.add(ck.value);
+      else mesesSelecionados.delete(ck.value);
+      if (!mesesSelecionados.size){
+        mesTodosAtivo = true;
+        mesesSelecionados = new Set(mesesDisponiveis);
+      }
+      montarMeses();
+      renderPOs();
+    });
+  });
+}
+
 /* ===== renderização: aba POs ===== */
 function filtrarPOs(){
   const q = $('#busca').value.trim().toLowerCase();
   const comp = $('#selComp').value;
-  const mes = $('#selMes2026').value;
   const soSaldo = $('#chkSaldo').checked;
   return estado.pos.filter(p => {
     if (comp !== 'todas' && rotulo(p) !== comp) return false;
-    // o filtro de mês é sempre ativo (não existe mais a opção "todos"):
-    // se o select for recriado/resetado, o valor legado 'todos' é ignorado
-    // para que o mês selecionado (padrão: Janeiro/2026) seja respeitado.
-    if (mes && mes !== 'todos') {
-      const mesAno = mesAnoDaData(p.data);
-      if (!mesAno || mesAno !== mes) return false;
-    }
+    // filtros de ano/mês por data do documento:
+    // ano específico restringe ao ano; "Todos os meses" desliga só o filtro de mês.
+    const mesAno = mesAnoDaData(p.data);
+    if (anoFiltro && (!mesAno || !mesAno.endsWith('/' + anoFiltro))) return false;
+    if (!mesTodosAtivo && (!mesAno || !mesesSelecionados.has(mesAno))) return false;
     if (soSaldo && (p.aindaAFaturar + p.aSerFornecido) <= 0) return false;
     if (q){
-      const alvo = (p.doc + ' ' + p.item + ' ' + p.contrato + ' ' + p.nomeServico + ' ' + (p.projeto || '') + ' ' + rotulo(p)).toLowerCase();
+      const alvo = (p.doc + ' ' + p.item + ' ' + p.contrato + ' ' + p.nomeServico + ' ' + (p.projeto || '') + ' ' + (p.projetoNum || '') + ' ' + rotulo(p)).toLowerCase();
       if (alvo.indexOf(q) === -1) return false;
     }
     return true;
@@ -505,7 +688,7 @@ function filtrarPOs(){
 }
 
 function renderPOs(){
-  const lista = filtrarPOs();
+  const lista = aplicarOrdenacao(filtrarPOs(), ordenacaoPOs);
   const somaTotal = lista.reduce((s,p)=>s+p.preco, 0);
   const somaFat   = lista.reduce((s,p)=>s+p.aindaAFaturar, 0);
   const semComp   = lista.filter(p=>!p.competencia || p.competencia==='-').length;
@@ -519,10 +702,10 @@ function renderPOs(){
     '<td>' + esc(p.doc) + '</td>' +
     '<td class="num">' + esc(p.item) + '</td>' +
     '<td>' + esc(p.contrato) + '</td>' +
+    '<td>' + esc(p.projetoNum || '') + '</td>' +
     '<td>' + esc(p.data) + '</td>' +
     '<td class="num">' + fmtN(p.preco) + '</td>' +
     '<td class="num">' + fmtN(p.aSerFornecido) + '</td>' +
-    '<td class="num">' + fmtN(p.aindaAFaturar) + '</td>' +
     '<td class="cel-serv">' + esc(p.nomeServico) + '</td>' +
     '<td><span class="tag' + ((p.competencia && p.competencia!=='-') ? '' : ' nula') + '">' + esc(rotulo(p)) + '</span></td>' +
     '</tr>').join('');
@@ -551,17 +734,27 @@ function _nomeProjetoDe(nomeServico){
 
 function renderProjetos(){
   const base = estado.pos;
-  $('#tbodyProjetos').innerHTML = estado.projetos.map(pr => {
-    const n = base.filter(p =>
-      p.contrato === pr.contrato && _nomeProjetoDe(p.nomeServico) === pr.nome
-    ).length;
-    return '<tr>' +
+  // "POs vinculadas": conta pelo NUMERO do projeto quando existir; senao, pelo
+  // contrato. Ha contratos com mais de um projeto (ex.: 5700022803 ->
+  // NSPCLA2891 e NSPCLA2892), entao contar so pelo contrato inflaria cada linha.
+  // A contagem e feita antes de renderizar para permitir ordenar por ela.
+  const linhas = estado.projetos.map(pr => {
+    const pn = String(pr.projetoNum || "").trim();
+    const temNum = pn && pn !== "-";
+    const n = base.filter(p => p.contrato === pr.contrato &&
+      (!temNum || (p.projetoNum || "") === pn)).length;
+    return {nome: pr.nome, contrato: pr.contrato, projetoNum: pr.projetoNum, n: n};
+  });
+  const lista = aplicarOrdenacao(linhas, ordenacaoProj);
+  $('#tbodyProjetos').innerHTML = lista.map(pr =>
+    '<tr>' +
       '<td>' + escapeHtml(pr.nome) + '</td>' +
+      '<td>' + escapeHtml(pr.projetoNum || '') + '</td>' +
       '<td>' + escapeHtml(pr.contrato) + '</td>' +
-      '<td class="num">' + n + '</td>' +
+      '<td class="num">' + pr.n + '</td>' +
       '<td class="num"><button class="linkable" type="button" data-remover="' + escapeHtml(pr.contrato) + '" data-nome="' + escapeHtml(pr.nome) + '">remover</button></td>' +
-      '</tr>';
-  }).join('');
+      '</tr>'
+  ).join('');
   $('#vazioProjetos').style.display = estado.projetos.length ? 'none' : 'block';
 }
 
@@ -642,6 +835,8 @@ function renderDashboard(){
 
 function renderTudo(){
   montarSelects();
+  montarAnos();
+  montarMeses();
   renderTopo();
   renderPOs();
   renderProjetos();
@@ -667,6 +862,14 @@ function setStatus(msg, tipo){
   el.textContent = msg;
 }
 
+/* formata a data/hora do banco ('AAAA-MM-DD HH:MM:SS') para 'DD/MM/AAAA HH:MM:SS' */
+function _fmtDataHora(s){
+  if (!s) return '—';
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(s));
+  if (!m) return String(s);
+  return m[3] + '/' + m[2] + '/' + m[1] + ' ' + m[4] + ':' + m[5] + ':' + (m[6] || '00');
+}
+
 async function carregarInfo(){
   const el = $('#connInfo');
   try {
@@ -686,11 +889,22 @@ async function carregarInfo(){
         if (chipMes) chipMes.textContent = j.mes_vigente;
       }
     }
+    // data/hora da ultima importacao do SAP (persistida no servidor)
+    const elUlt = $('#ultimaAtualizacao');
+    if (elUlt) elUlt.textContent = _fmtDataHora(j.ultima_atualizacao);
     // recalcula o dashboard com o novo mes vigente
     renderTudo();
   } catch(e){
     if (el) el.textContent = 'nao foi possivel consultar: ' + e.message;
   }
+}
+
+/* Recarrega tudo do servidor: projetos, POs e info de conexao/mes
+   vigente/ultima atualizacao. Usado pelo botao "Atualizar agora". */
+async function recarregarTudo(){
+  await carregarProjetos();
+  await carregarDoBanco();  // termina com renderTudo()
+  await carregarInfo();     // termina com renderTudo()
 }
 
 /* ===== eventos ===== */
@@ -710,8 +924,13 @@ document.querySelectorAll('.tab').forEach(btn => {
 ['input','change'].forEach(ev => {
   $('#busca').addEventListener(ev, renderPOs);
   $('#selComp').addEventListener(ev, renderPOs);
-  $('#selMes2026').addEventListener(ev, renderPOs);
   $('#chkSaldo').addEventListener(ev, renderPOs);
+});
+
+$('#selAno').addEventListener('change', e => {
+  anoFiltro = e.target.value;
+  montarMeses();
+  renderPOs();
 });
 
 $('#btnSAP').addEventListener('click', importarDoSAP);
@@ -741,14 +960,17 @@ $('#btnExportar').addEventListener('click', exportarCSV);
 
 $('#btnVerificar').addEventListener('click', () => { carregarInfo(); toast('Verificando conexão...'); });
 
-$('#btnAtualizar').addEventListener('click', () => {
-  carregarDoBanco();
+$('#btnAtualizar').addEventListener('click', async () => {
   toast('Recarregando dados do banco...');
+  // Reaplica a base de referencia (Contrato -> Projeto/Nome/Ciclo) antes de
+  // recarregar; assim o Numero do Projeto aparece sem reimportar o SAP.
+  try { await fetch(BASE_URL + '/api/referencia?leve=1', {method:'POST'}); } catch(e){}
+  await recarregarTudo();
 });
 
 $('#btnRestaurar').addEventListener('click', () => {
-  carregarDoBanco();
   toast('Recarregando dados do banco...');
+  recarregarTudo();
 });
 
 $('#btnAddProj').addEventListener('click', async () => {
@@ -893,6 +1115,14 @@ function abrirModalPO(po){
     $('#mpoDataFim').value = '';
   }
 
+  // campos manuais: a importacao do SAP nao sobrescreve estas colunas
+  const limpoManual = v => (v == null || v === '-' ? '' : String(v));
+  $('#mpoDescricao').value = limpoManual(po.descricaoPo);
+  $('#mpoObs').value = limpoManual(po.obs);
+  $('#mpoIdHot').value = limpoManual(po.idHot);
+  $('#mpoNfs').value = limpoManual(po.protocoloNfs);
+  $('#mpoPdf').value = (po.pdf === 'S' || po.pdf === 'N') ? po.pdf : '';
+
   $('#modalPO').hidden = false;
   $('#mpoProjeto').focus();
 }
@@ -979,6 +1209,18 @@ $('#btnMpoSalvar').addEventListener('click', async () => {
     }
   }
 
+  // campos manuais (so o modal grava; a importacao do SAP nao sobrescreve)
+  const descricao = $('#mpoDescricao').value.trim();
+  const obs = $('#mpoObs').value.trim();
+  const idHotRaw = $('#mpoIdHot').value.trim();
+  const nfs = $('#mpoNfs').value.trim();
+  const pdf = $('#mpoPdf').value;
+  if (idHotRaw && !/^\d{1,4}$/.test(idHotRaw)) {
+    toast('ID HOT deve conter até 4 dígitos numéricos.');
+    return;
+  }
+  const idHot = idHotRaw ? idHotRaw.padStart(4, '0') : '';
+
   const btn = $('#btnMpoSalvar');
   btn.disabled = true;
   try {
@@ -991,7 +1233,12 @@ $('#btnMpoSalvar').addEventListener('click', async () => {
         contrato: mpoAlvo.contrato,
         nome_servico: nome,
         data_inicio: dataInicial,
-        data_fim: dataFinal
+        data_fim: dataFinal,
+        descricao_po: descricao,
+        obs: obs,
+        id_hot: idHot,
+        protocolo_nfs: nfs,
+        pdf: pdf
       })
     });
     const j = await r.json();
@@ -1000,7 +1247,7 @@ $('#btnMpoSalvar').addEventListener('click', async () => {
     fecharModalPO();
     renderTudo();
     carregarInfo();
-    toast('Serviço/competência atualizados no banco.');
+    toast('PO atualizada no banco.');
   } catch(e){
     toast('Falha ao atualizar: ' + e.message);
   } finally {
@@ -1046,9 +1293,9 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal
 /* ===== início ===== */
 // limpeza de estado obsoleto: o dropdown de arquivos foi removido do layout
 try { localStorage.removeItem('controlePO.arquivoSelecionado'); } catch(e){}
-carregarDoBanco();
-carregarProjetos();
-carregarInfo();
+configurarOrdenacao('theadPOs', ordenacaoPOs, renderPOs);
+configurarOrdenacao('theadProj', ordenacaoProj, renderProjetos);
+recarregarTudo();
 
 </script>
 </body>
