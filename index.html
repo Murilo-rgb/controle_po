@@ -142,6 +142,17 @@ thead th.sortable.sorted{color:var(--txthi)}
 .mpo-datas{display:flex;gap:8px;margin-top:6px}
 .mpo-datas .campo{flex:1}
 #tbodyPOs tr{cursor:pointer}
+/* paginação da aba POs */
+.paginacao{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-bottom:12px;font-size:12.5px;color:var(--mut)}
+.paginacao .pg-info b{color:var(--txt);font-variant-numeric:tabular-nums}
+.paginacao .pg-ctrl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.paginacao .pg-tam{display:flex;gap:6px;align-items:center;color:var(--mut);white-space:nowrap}
+.paginacao .pg-tam .campo{padding:5px 8px;font-size:12.5px}
+.pg-btn{background:var(--panel);border:1px solid var(--line2);color:var(--txt);border-radius:6px;padding:6px 11px;font-size:12.5px;cursor:pointer;transition:.15s;white-space:nowrap}
+.pg-btn:hover:not(:disabled){background:var(--panel2);border-color:#575757}
+.pg-btn:disabled{opacity:.4;cursor:not-allowed}
+.pg-pagina{min-width:78px;text-align:center;color:var(--mut);white-space:nowrap}
+.pg-pagina b{color:var(--txthi);font-variant-numeric:tabular-nums}
 /* telas menores */
 @media(max-width:960px){
   .kpis4{grid-template-columns:repeat(2,1fr)}
@@ -203,6 +214,26 @@ thead th.sortable.sorted{color:var(--txthi)}
       <div class="card kpi"><div class="rot">Valor total (preço líquido)</div><div class="val c-green" id="k2">R$ 0,00</div><div class="obs">soma do preço líquido</div></div>
       <div class="card kpi"><div class="rot">Ainda a faturar</div><div class="val c-orange" id="k3">R$ 0,00</div><div class="obs">saldo ainda a faturar</div></div>
       <div class="card kpi"><div class="rot">Sem competência definida</div><div class="val c-purple" id="k4">0</div><div class="obs">POs sem mês de referência</div></div>
+    </div>
+
+    <div class="paginacao" id="paginacaoPOs" style="display:none">
+      <div class="pg-info" id="pgInfoPOs"></div>
+      <div class="pg-ctrl">
+        <label class="pg-tam">Itens por página
+          <select class="campo" id="pgTamPOs">
+            <option value="50">50</option>
+            <option value="100" selected>100</option>
+            <option value="200">200</option>
+            <option value="500">500</option>
+            <option value="0">Todos</option>
+          </select>
+        </label>
+        <button class="pg-btn" id="pgPrimeiraPOs" type="button" title="Primeira página">&laquo;</button>
+        <button class="pg-btn" id="pgAnteriorPOs" type="button" title="Página anterior">&lsaquo; Anterior</button>
+        <span class="pg-pagina" id="pgPaginaPOs"></span>
+        <button class="pg-btn" id="pgProximaPOs" type="button" title="Próxima página">Próxima &rsaquo;</button>
+        <button class="pg-btn" id="pgUltimaPOs" type="button" title="Última página">&raquo;</button>
+      </div>
     </div>
 
     <div class="moldura">
@@ -512,6 +543,23 @@ function pesoComp(rot){
 const ordenacaoPOs  = {col:null, dir:1, tipo:'text'};
 const ordenacaoProj = {col:null, dir:1, tipo:'text'};
 
+/* ===== paginação da aba POs ===== */
+let paginaPOs = 1;          // página atual (1-based)
+let tamPaginaPOs = 100;     // itens por página (0 = todos)
+
+/* debounce: adia a execução até o usuário parar de digitar */
+function debounce(fn, ms){
+  let t = null;
+  return function(){
+    const ctx = this, args = arguments;
+    clearTimeout(t);
+    t = setTimeout(() => fn.apply(ctx, args), ms);
+  };
+}
+/* renderiza a aba POs voltando para a 1ª página (ao mudar filtros/ordenação) */
+function renderPOsFiltro(){ paginaPOs = 1; renderPOs(); }
+const renderPOsDebounced = debounce(renderPOsFiltro, 200);
+
 /* DD/MM/AAAA -> AAAAMMDD (comparável numericamente); vazio/inválido = 0 */
 function dataParaNum(s){
   const m = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(String(s == null ? '' : s));
@@ -649,7 +697,7 @@ function montarMeses(){
     mesTodosAtivo = e.target.checked;
     if (mesTodosAtivo) mesesSelecionados = new Set(mesesDisponiveis);
     montarMeses();
-    renderPOs();
+    renderPOsFiltro();
   });
 
   box.querySelectorAll('.mes-ck').forEach(ck => {
@@ -661,7 +709,7 @@ function montarMeses(){
         mesesSelecionados = new Set(mesesDisponiveis);
       }
       montarMeses();
-      renderPOs();
+      renderPOsFiltro();
     });
   });
 }
@@ -698,7 +746,17 @@ function renderPOs(){
   $('#k3').textContent = fmtBRL(somaFat);
   $('#k4').textContent = semComp;
 
-  $('#tbodyPOs').innerHTML = lista.map(p => '<tr data-doc="' + esc(p.doc) + '" data-item="' + esc(p.item) + '" data-contrato="' + esc(p.contrato) + '" title="Duplo clique para editar serviço/competência">' +
+  // ----- paginação: calcula a fatia da página atual e renderiza só ela -----
+  const total = lista.length;
+  const porPagina = tamPaginaPOs > 0 ? tamPaginaPOs : (total || 1);
+  const totalPaginas = Math.max(1, Math.ceil(total / porPagina));
+  if (paginaPOs > totalPaginas) paginaPOs = totalPaginas;
+  if (paginaPOs < 1) paginaPOs = 1;
+  const inicio = (paginaPOs - 1) * porPagina;
+  const fim = Math.min(inicio + porPagina, total);
+  const pagina = lista.slice(inicio, fim);
+
+  $('#tbodyPOs').innerHTML = pagina.map(p => '<tr data-doc="' + esc(p.doc) + '" data-item="' + esc(p.item) + '" data-contrato="' + esc(p.contrato) + '" title="Duplo clique para editar serviço/competência">' +
     '<td>' + esc(p.doc) + '</td>' +
     '<td class="num">' + esc(p.item) + '</td>' +
     '<td>' + esc(p.contrato) + '</td>' +
@@ -709,6 +767,24 @@ function renderPOs(){
     '<td class="cel-serv">' + esc(p.nomeServico) + '</td>' +
     '<td><span class="tag' + ((p.competencia && p.competencia!=='-') ? '' : ' nula') + '">' + esc(rotulo(p)) + '</span></td>' +
     '</tr>').join('');
+
+  // atualiza os controles de paginação
+  const box = $('#paginacaoPOs');
+  if (box){
+    box.style.display = total > 0 ? 'flex' : 'none';
+    const info = $('#pgInfoPOs');
+    if (info) info.innerHTML = total ? 'Mostrando <b>' + (inicio + 1) + '–' + fim + '</b> de <b>' + total + '</b>' : '';
+    const lbl = $('#pgPaginaPOs');
+    if (lbl) lbl.innerHTML = 'Página <b>' + paginaPOs + '</b> / ' + totalPaginas;
+    const primeiro = inicio <= 0;
+    const ultimo = fim >= total;
+    const bp = $('#pgPrimeiraPOs'), ba = $('#pgAnteriorPOs');
+    const bx = $('#pgProximaPOs'), bu = $('#pgUltimaPOs');
+    if (bp) bp.disabled = primeiro;
+    if (ba) ba.disabled = primeiro;
+    if (bx) bx.disabled = ultimo;
+    if (bu) bu.disabled = ultimo;
+  }
 
   const vazio = $('#vazioPOs');
   if (lista.length){
@@ -893,7 +969,8 @@ async function carregarInfo(){
     const elUlt = $('#ultimaAtualizacao');
     if (elUlt) elUlt.textContent = _fmtDataHora(j.ultima_atualizacao);
     // recalcula o dashboard com o novo mes vigente
-    renderTudo();
+    // (nao re-renderiza a aba POs: estado.pos nao mudou aqui; economiza trabalho)
+    renderDashboard();
   } catch(e){
     if (el) el.textContent = 'nao foi possivel consultar: ' + e.message;
   }
@@ -904,7 +981,7 @@ async function carregarInfo(){
 async function recarregarTudo(){
   await carregarProjetos();
   await carregarDoBanco();  // termina com renderTudo()
-  await carregarInfo();     // termina com renderTudo()
+  await carregarInfo();     // atualiza mes vigente + re-renderiza o dashboard
 }
 
 /* ===== eventos ===== */
@@ -922,18 +999,34 @@ document.querySelectorAll('.tab').forEach(btn => {
 });
 
 ['input','change'].forEach(ev => {
-  $('#busca').addEventListener(ev, renderPOs);
-  $('#selComp').addEventListener(ev, renderPOs);
-  $('#chkSaldo').addEventListener(ev, renderPOs);
+  $('#busca').addEventListener(ev, renderPOsDebounced);
+  $('#selComp').addEventListener(ev, renderPOsFiltro);
+  $('#chkSaldo').addEventListener(ev, renderPOsFiltro);
 });
 
 $('#selAno').addEventListener('change', e => {
   anoFiltro = e.target.value;
+  paginaPOs = 1;
   montarMeses();
   renderPOs();
 });
 
 $('#btnSAP').addEventListener('click', importarDoSAP);
+
+/* controles de paginação da aba POs */
+(function(){
+  const ir = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
+  ir('#pgPrimeiraPOs', () => { paginaPOs = 1; renderPOs(); });
+  ir('#pgAnteriorPOs', () => { paginaPOs = Math.max(1, paginaPOs - 1); renderPOs(); });
+  ir('#pgProximaPOs', () => { paginaPOs = paginaPOs + 1; renderPOs(); });
+  ir('#pgUltimaPOs',   () => { paginaPOs = Number.MAX_SAFE_INTEGER; renderPOs(); });
+  const selTam = $('#pgTamPOs');
+  if (selTam) selTam.addEventListener('change', e => {
+    tamPaginaPOs = Number(e.target.value) || 0;
+    paginaPOs = 1;
+    renderPOs();
+  });
+})();
 
 function exportarCSV(){
   const ini = $('#expInicio').value;
@@ -1293,7 +1386,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal
 /* ===== início ===== */
 // limpeza de estado obsoleto: o dropdown de arquivos foi removido do layout
 try { localStorage.removeItem('controlePO.arquivoSelecionado'); } catch(e){}
-configurarOrdenacao('theadPOs', ordenacaoPOs, renderPOs);
+configurarOrdenacao('theadPOs', ordenacaoPOs, renderPOsFiltro);
 configurarOrdenacao('theadProj', ordenacaoProj, renderProjetos);
 recarregarTudo();
 
